@@ -51,11 +51,17 @@ class ContributionController extends Controller
                 // Calculate the hash of this record
                 $recordHash = hash('sha256', $request->canonical_record);
 
+                // NEW: Calculate the period number dynamically
+                $existingContributionsCount = Contribution::where('group_id', $group->id)
+                    ->where('user_id', $request->user()->id)
+                    ->count();
+                $periodNumber = $existingContributionsCount + 1;
+
                 // Create the Contribution record
                 $contribution = Contribution::create([
                     'group_id' => $group->id,
                     'user_id' => $request->user()->id,
-                    'period_number' => 1, // Simplifying for now
+                    'period_number' => $periodNumber, // Using dynamic period
                     'due_date' => now(),
                     'amount_cents' => $request->amount_cents,
                     'status' => 'confirmed',
@@ -79,7 +85,7 @@ class ContributionController extends Controller
             return response()->json([
                 'message' => 'Contribution recorded and cryptographically verified.',
                 'ledger_entry' => $result
-            ], 201); // <--- We return 201 here
+            ], 201);
 
         } catch (Exception $e) {
             return response()->json(['message' => 'Database error: ' . $e->getMessage()], 500);

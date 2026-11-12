@@ -33,4 +33,9 @@ class Group extends Model
     {
         return $this->hasMany(Contribution::class);
     }
+
+    public function ledgerEntries()
+    {
+        return $this->hasMany(LedgerEntry::class)->orderBy('sequence', 'desc');
+    }
 }

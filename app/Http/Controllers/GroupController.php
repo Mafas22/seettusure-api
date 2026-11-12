@@ -11,7 +11,6 @@ class GroupController extends Controller
     public function index(Request $request)
     {
         $groups = $request->user()->groups()->with('agreement')->get();
-
         return response()->json($groups);
     }
 
@@ -23,7 +22,6 @@ class GroupController extends Controller
             'duration_months' => 'required|integer|min:1',
         ]);
 
-        // Either everything below is saved, or nothing is.
         $group = DB::transaction(function () use ($request, $validated) {
             $group = Group::create([
                 'organizer_id' => $request->user()->id,
@@ -48,8 +46,9 @@ class GroupController extends Controller
 
     public function show(Request $request, $id)
     {
+        // Added 'ledgerEntries' to fetch the hash chain
         $group = $request->user()->groups()
-            ->with(['agreement', 'members', 'contributions'])
+            ->with(['agreement', 'members', 'contributions', 'ledgerEntries'])
             ->findOrFail($id);
 
         return response()->json($group);
