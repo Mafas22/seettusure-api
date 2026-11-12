@@ -2,64 +2,87 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Contribution;
 use Illuminate\Http\Request;
+use App\Models\Contribution;
+use App\Models\LedgerEntry;
+use Illuminate\Support\Facades\DB;
+use Exception;
 
 class ContributionController extends Controller
 {
-    /**
-     * Display a listing of the resource.
-     */
-    public function index()
+    public function store(Request $request, $groupId)
     {
-        //
-    }
+        $request->validate([
+            'amount_cents' => 'required|integer|min:100',
+            'canonical_record' => 'required|string',
+            'signature' => 'required|string',
+            'public_key' => 'required|string',
+        ]);
 
-    /**
-     * Show the form for creating a new resource.
-     */
-    public function create()
-    {
-        //
-    }
+        $group = $request->user()->groups()->findOrFail($groupId);
 
-    /**
-     * Store a newly created resource in storage.
-     */
-    public function store(Request $request)
-    {
-        //
-    }
+        // 1. Verify the Ed25519 Signature
+        $publicKey = base64_decode($request->public_key);
+        $signature = base64_decode($request->signature);
+        
+        $isValid = sodium_crypto_sign_verify_detached(
+            $signature, 
+            $request->canonical_record, 
+            $publicKey
+        );
 
-    /**
-     * Display the specified resource.
-     */
-    public function show(Contribution $contribution)
-    {
-        //
-    }
+        if (!$isValid) {
+            return response()->json(['message' => 'Invalid cryptographic signature.'], 403);
+        }
 
-    /**
-     * Show the form for editing the specified resource.
-     */
-    public function edit(Contribution $contribution)
-    {
-        //
-    }
+        // 2. Save to Database in a Transaction
+        try {
+            $result = DB::transaction(function () use ($request, $group) {
+                
+                // Find the last ledger entry for this group to get the prev_hash
+                $lastEntry = LedgerEntry::where('group_id', $group->id)
+                    ->orderBy('sequence', 'desc')
+                    ->lockForUpdate() // Prevent race conditions
+                    ->first();
 
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(Request $request, Contribution $contribution)
-    {
-        //
-    }
+                $sequence = $lastEntry ? $lastEntry->sequence + 1 : 1;
+                $prevHash = $lastEntry ? $lastEntry->record_hash : str_repeat('0', 64);
 
-    /**
-     * Remove the specified resource from storage.
-     */
-    public function destroy(Contribution $contribution)
-    {
-        //
+                // Calculate the hash of this record
+                $recordHash = hash('sha256', $request->canonical_record);
+
+                // Create the Contribution record
+                $contribution = Contribution::create([
+                    'group_id' => $group->id,
+                    'user_id' => $request->user()->id,
+                    'period_number' => 1, // Simplifying for now
+                    'due_date' => now(),
+                    'amount_cents' => $request->amount_cents,
+                    'status' => 'confirmed',
+                    'confirmed_at' => now(),
+                ]);
+
+                // Create the Ledger Entry (Research Contribution 1)
+                $ledgerEntry = LedgerEntry::create([
+                    'group_id' => $group->id,
+                    'sequence' => $sequence,
+                    'entry_type' => 'contribution',
+                    'contribution_id' => $contribution->id,
+                    'canonical_record' => $request->canonical_record,
+                    'record_hash' => $recordHash,
+                    'prev_hash' => $prevHash,
+                ]);
+
+                return $ledgerEntry;
+            });
+
+            return response()->json([
+                'message' => 'Contribution recorded and cryptographically verified.',
+                'ledger_entry' => $result
+            ], 201); // <--- We return 201 here
+
+        } catch (Exception $e) {
+            return response()->json(['message' => 'Database error: ' . $e->getMessage()], 500);
+        }
     }
 }
