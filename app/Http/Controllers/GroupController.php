@@ -29,7 +29,7 @@ class GroupController extends Controller
                 'name' => $validated['name'],
                 'contribution_cents' => (int) round($validated['monthly_amount'] * 100),
                 'duration_months' => $validated['duration_months'],
-                'join_code' => strtoupper(Str::random(6)), // Generate the 6-character code
+                'join_code' => strtoupper(Str::random(6)),
             ]);
 
             $group->agreement()->create([
@@ -49,10 +49,11 @@ class GroupController extends Controller
     public function join(Request $request)
     {
         $request->validate([
-            'join_code' => 'required|string|size:6',
+            'join_code' => 'required|string',
         ]);
 
-        $group = Group::where('join_code', strtoupper($request->join_code))->first();
+        $cleanCode = strtoupper(trim($request->join_code));
+        $group = Group::where('join_code', $cleanCode)->first();
 
         if (!$group) {
             return response()->json(['message' => 'Invalid join code. Please check and try again.'], 404);
@@ -73,6 +74,21 @@ class GroupController extends Controller
             ->with(['agreement', 'members', 'contributions', 'ledgerEntries'])
             ->findOrFail($id);
 
-        return response()->json($group);
+        // --- NEW: FINANCIAL SUMMARY CALCULATION ---
+        $totalCollectedCents = $group->contributions->sum('amount_cents');
+        $currentPeriod = $group->contributions->max('period_number') ?? 0;
+        $monthsRemaining = max(0, $group->duration_months - $currentPeriod);
+        $totalMembers = $group->members->count();
+
+        // We append this summary to the group JSON without breaking existing structures
+        $groupData = $group->toArray();
+        $groupData['summary'] = [
+            'total_collected_cents' => $totalCollectedCents,
+            'current_period' => $currentPeriod,
+            'months_remaining' => $monthsRemaining,
+            'total_members' => $totalMembers,
+        ];
+
+        return response()->json($groupData);
     }
 }
