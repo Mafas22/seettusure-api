@@ -40,4 +40,7 @@ Route::middleware('auth:sanctum')->group(function () {
     
     // Contribution / Ledger Routes
     Route::post('/v1/groups/{id}/contributions', [ContributionController::class, 'store']);
+
+        // Settlement Route
+    Route::get('/v1/groups/{id}/settle', [\App\Http\Controllers\SettlementController::class, 'calculate']);
 });
