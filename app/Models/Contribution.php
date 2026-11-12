@@ -12,6 +12,7 @@ class Contribution extends Model
         'period_number',
         'due_date',
         'amount_cents',
+        'late_fee_cents',
         'status',
         'confirmed_at',
     ];

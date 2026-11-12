@@ -7,6 +7,7 @@ use App\Models\Contribution;
 use App\Models\LedgerEntry;
 use Illuminate\Support\Facades\DB;
 use Exception;
+use Carbon\Carbon;
 
 class ContributionController extends Controller
 {
@@ -39,36 +40,45 @@ class ContributionController extends Controller
         try {
             $result = DB::transaction(function () use ($request, $group) {
                 
-                // Find the last ledger entry for this group to get the prev_hash
                 $lastEntry = LedgerEntry::where('group_id', $group->id)
                     ->orderBy('sequence', 'desc')
-                    ->lockForUpdate() // Prevent race conditions
+                    ->lockForUpdate()
                     ->first();
 
                 $sequence = $lastEntry ? $lastEntry->sequence + 1 : 1;
                 $prevHash = $lastEntry ? $lastEntry->record_hash : str_repeat('0', 64);
-
-                // Calculate the hash of this record
                 $recordHash = hash('sha256', $request->canonical_record);
 
-                // NEW: Calculate the period number dynamically
                 $existingContributionsCount = Contribution::where('group_id', $group->id)
                     ->where('user_id', $request->user()->id)
                     ->count();
                 $periodNumber = $existingContributionsCount + 1;
 
-                // Create the Contribution record
+                // --- NEW: LATE FEE CALCULATION ---
+                // For demo purposes, we assume the due date is the 15th of the current month.
+                // If paid after the 15th, apply a 2% late fee.
+                $today = Carbon::now();
+                $dueDate = Carbon::now()->startOfMonth()->addDays(14); // 15th of the month
+                
+                $lateFeeCents = 0;
+                $status = 'confirmed';
+                
+                if ($today->gt($dueDate)) {
+                    $lateFeeCents = (int) round($request->amount_cents * 0.02); // 2% fee
+                    $status = 'late';
+                }
+
                 $contribution = Contribution::create([
                     'group_id' => $group->id,
                     'user_id' => $request->user()->id,
-                    'period_number' => $periodNumber, // Using dynamic period
-                    'due_date' => now(),
+                    'period_number' => $periodNumber,
+                    'due_date' => $dueDate,
                     'amount_cents' => $request->amount_cents,
-                    'status' => 'confirmed',
+                    'late_fee_cents' => $lateFeeCents, // Save the late fee
+                    'status' => $status,
                     'confirmed_at' => now(),
                 ]);
 
-                // Create the Ledger Entry (Research Contribution 1)
                 $ledgerEntry = LedgerEntry::create([
                     'group_id' => $group->id,
                     'sequence' => $sequence,
@@ -79,12 +89,21 @@ class ContributionController extends Controller
                     'prev_hash' => $prevHash,
                 ]);
 
-                return $ledgerEntry;
+                return [
+                    'ledger_entry' => $ledgerEntry,
+                    'late_fee_cents' => $lateFeeCents,
+                    'status' => $status
+                ];
             });
 
+            $message = 'Contribution recorded and cryptographically verified.';
+            if ($result['late_fee_cents'] > 0) {
+                $message .= ' A late fee of Rs. ' . ($result['late_fee_cents'] / 100) . ' was applied.';
+            }
+
             return response()->json([
-                'message' => 'Contribution recorded and cryptographically verified.',
-                'ledger_entry' => $result
+                'message' => $message,
+                'data' => $result
             ], 201);
 
         } catch (Exception $e) {
