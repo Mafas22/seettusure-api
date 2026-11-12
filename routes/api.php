@@ -34,4 +34,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups/{id}/contributions', [ContributionController::class, 'store']);
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);
     Route::post('/v1/groups/{id}/simulate', [SimulationController::class, 'simulate']);
+        // PDF Report Route
+    Route::get('/v1/groups/{id}/report', [\App\Http\Controllers\ReportController::class, 'generatePdf']);
 });
