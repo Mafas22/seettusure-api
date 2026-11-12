@@ -2,10 +2,8 @@
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
-
-Route::get('/user', function (Request $request) {
-    return $request->user();
-})->middleware('auth:sanctum');
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\GroupController;
 
 Route::get('/v1/health', fn () => ['status' => 'ok']);
 
@@ -14,7 +12,6 @@ Route::post('/v1/verify-signature', function (Request $request) {
     $message = $request->input('message');
     $signature = base64_decode($request->input('signature'));
 
-    // PHP has libsodium built-in. Verify the detached signature.
     $isValid = sodium_crypto_sign_verify_detached($signature, $message, $publicKey);
 
     return response()->json([
@@ -22,9 +19,6 @@ Route::post('/v1/verify-signature', function (Request $request) {
         'received_message' => $message,
     ]);
 });
-
-use App\Http\Controllers\AuthController;
-use App\Http\Controllers\GroupController;
 
 // Public routes
 Route::post('/v1/register', [AuthController::class, 'register']);
@@ -37,4 +31,6 @@ Route::middleware('auth:sanctum')->group(function () {
     });
     
     Route::post('/v1/groups', [GroupController::class, 'store']);
+    Route::get('/v1/groups', [GroupController::class, 'index']); // <--- THIS IS THE NEW LINE
+    Route::get('/v1/groups/{id}', [GroupController::class, 'show']);
 });

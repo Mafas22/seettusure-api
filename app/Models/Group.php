@@ -6,8 +6,14 @@ use Illuminate\Database\Eloquent\Model;
 
 class Group extends Model
 {
-    protected $fillable = ['name', 'organizer_id', 'monthly_amount', 'duration_months', 'status'];
-    
+    protected $fillable = [
+        'name',
+        'organizer_id',
+        'contribution_cents',
+        'duration_months',
+        'status',
+    ];
+
     public function organizer()
     {
         return $this->belongsTo(User::class, 'organizer_id');
@@ -21,5 +27,10 @@ class Group extends Model
     public function agreement()
     {
         return $this->hasOne(Agreement::class);
+    }
+
+    public function contributions()
+    {
+        return $this->hasMany(Contribution::class);
     }
 }
