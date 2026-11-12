@@ -14,6 +14,7 @@ class SettlementController extends Controller
 
         $expectedTotalCents = $group->contribution_cents * $group->duration_months;
         $penaltyRate = $group->agreement->penalty_rules['amount'] ?? 5;
+        $currentPeriod = $group->contributions->max('period_number') ?? 0;
         
         $settlements = [];
 
@@ -21,17 +22,19 @@ class SettlementController extends Controller
             $memberContributions = $group->contributions->where('user_id', $member->id);
             
             $totalPaidCents = $memberContributions->sum('amount_cents');
-            $totalLateFeesCents = $memberContributions->sum('late_fee_cents'); // NEW
+            $totalLateFeesCents = $memberContributions->sum('late_fee_cents');
             
             $unpaidCents = max(0, $expectedTotalCents - $totalPaidCents);
             
+            // Penalty is ONLY applied if the group is completed and they missed payments.
+            // For an active group, there is NO penalty yet.
             $penaltyCents = 0;
-            if ($unpaidCents > 0) {
+            if ($currentPeriod >= $group->duration_months && $unpaidCents > 0) {
                 $penaltyCents = (int) round($unpaidCents * ($penaltyRate / 100));
             }
 
-            // Final payout = Expected - Unpaid - Penalty - LateFees
-            $finalPayoutCents = $expectedTotalCents - $unpaidCents - $penaltyCents - $totalLateFeesCents;
+            // Projected Payout = Total Expected - Late Fees - Penalty (if any)
+            $finalPayoutCents = $expectedTotalCents - $totalLateFeesCents - $penaltyCents;
 
             $settlements[] = [
                 'user_id' => $member->id,
@@ -39,7 +42,7 @@ class SettlementController extends Controller
                 'role' => $member->pivot->role,
                 'expected_cents' => $expectedTotalCents,
                 'paid_cents' => $totalPaidCents,
-                'late_fees_cents' => $totalLateFeesCents, // NEW
+                'late_fees_cents' => $totalLateFeesCents,
                 'unpaid_cents' => $unpaidCents,
                 'penalty_cents' => $penaltyCents,
                 'final_payout_cents' => max(0, $finalPayoutCents),

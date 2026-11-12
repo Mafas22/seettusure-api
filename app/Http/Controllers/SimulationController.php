@@ -25,29 +25,42 @@ class SimulationController extends Controller
         foreach ($group->members as $member) {
             $memberContributions = $group->contributions->where('user_id', $member->id);
             $totalPaidCents = $memberContributions->sum('amount_cents');
+            $totalLateFeesCents = $memberContributions->sum('late_fee_cents');
             
-            // --- ORIGINAL CALCULATION ---
+            // --- ORIGINAL CALCULATION (Assuming they finish the group) ---
             $origUnpaidCents = max(0, $expectedTotalCents - $totalPaidCents);
-            $origPenaltyCents = $origUnpaidCents > 0 ? (int) round($origUnpaidCents * ($penaltyRate / 100)) : 0;
-            $origFinalPayout = $expectedTotalCents - $origUnpaidCents - $origPenaltyCents;
+            $origFinalPayout = $expectedTotalCents - $totalLateFeesCents;
 
             $originalSettlements[] = [
                 'name' => $member->name,
                 'final_payout_cents' => max(0, $origFinalPayout),
             ];
 
-            // --- SIMULATED CALCULATION (What if they miss the last 2 months?) ---
-            $simulatedMissedMonths = 2;
-            $simulatedPaidCents = $totalPaidCents - ($group->contribution_cents * $simulatedMissedMonths);
-            $simulatedPaidCents = max(0, $simulatedPaidCents); 
+            // --- SIMULATED CALCULATION ---
+            $simPaidCents = $totalPaidCents;
+            $simUnpaidCents = $origUnpaidCents;
+            $simPenaltyCents = 0;
+            $simFinalPayout = 0;
 
-            $simUnpaidCents = max(0, $expectedTotalCents - $simulatedPaidCents);
-            $simPenaltyCents = $simUnpaidCents > 0 ? (int) round($simUnpaidCents * ($penaltyRate / 100)) : 0;
-            $simFinalPayout = $expectedTotalCents - $simUnpaidCents - $simPenaltyCents;
+            if ($request->scenario === 'miss_last_two') {
+                // Scenario: They pay for (duration - 2) months
+                $simPaidCents = $group->contribution_cents * ($group->duration_months - 2);
+                $simUnpaidCents = $group->contribution_cents * 2; // Unpaid for last 2 months
+                $simPenaltyCents = (int) round($simUnpaidCents * ($penaltyRate / 100));
+                $simFinalPayout = $simPaidCents - $simPenaltyCents;
+            } 
+            elseif ($request->scenario === 'walk_out') {
+                // Scenario: They walk out right now. 
+                // They only get back what they paid, minus a penalty on the remaining unpaid months.
+                $simPaidCents = $totalPaidCents;
+                $simUnpaidCents = $origUnpaidCents;
+                $simPenaltyCents = (int) round($simUnpaidCents * ($penaltyRate / 100));
+                $simFinalPayout = $simPaidCents - $simPenaltyCents;
+            }
 
             $simulatedSettlements[] = [
                 'name' => $member->name,
-                'simulated_paid_cents' => $simulatedPaidCents,
+                'simulated_paid_cents' => $simPaidCents,
                 'simulated_shortfall_cents' => $simUnpaidCents,
                 'simulated_penalty_cents' => $simPenaltyCents,
                 'simulated_final_payout_cents' => max(0, $simFinalPayout),
@@ -55,9 +68,11 @@ class SimulationController extends Controller
             ];
         }
 
+        $scenarioName = $request->scenario === 'miss_last_two' ? 'Missing the last 2 months' : 'Walking out halfway';
+
         return response()->json([
             'group_name' => $group->name,
-            'scenario' => 'Missing the last 2 months',
+            'scenario' => $scenarioName,
             'current_state' => $originalSettlements,
             'simulated_state' => $simulatedSettlements,
         ]);
