@@ -5,6 +5,8 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\GroupController;
 use App\Http\Controllers\ContributionController;
+use App\Http\Controllers\SettlementController;
+use App\Http\Controllers\SimulationController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -40,7 +42,10 @@ Route::middleware('auth:sanctum')->group(function () {
     
     // Contribution / Ledger Routes
     Route::post('/v1/groups/{id}/contributions', [ContributionController::class, 'store']);
+    
+    // Settlement Route
+    Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);
 
-        // Settlement Route
-    Route::get('/v1/groups/{id}/settle', [\App\Http\Controllers\SettlementController::class, 'calculate']);
+    // Simulation Route
+    Route::post('/v1/groups/{id}/simulate', [SimulationController::class, 'simulate']);
 });
