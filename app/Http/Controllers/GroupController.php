@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Group;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class GroupController extends Controller
 {
@@ -28,6 +29,7 @@ class GroupController extends Controller
                 'name' => $validated['name'],
                 'contribution_cents' => (int) round($validated['monthly_amount'] * 100),
                 'duration_months' => $validated['duration_months'],
+                'join_code' => strtoupper(Str::random(6)), // Generate the 6-character code
             ]);
 
             $group->agreement()->create([
@@ -44,9 +46,29 @@ class GroupController extends Controller
         return response()->json($group->load('agreement'), 201);
     }
 
+    public function join(Request $request)
+    {
+        $request->validate([
+            'join_code' => 'required|string|size:6',
+        ]);
+
+        $group = Group::where('join_code', strtoupper($request->join_code))->first();
+
+        if (!$group) {
+            return response()->json(['message' => 'Invalid join code. Please check and try again.'], 404);
+        }
+
+        if ($group->members()->where('user_id', $request->user()->id)->exists()) {
+            return response()->json(['message' => 'You are already a member of this group.'], 400);
+        }
+
+        $group->members()->attach($request->user()->id, ['role' => 'member']);
+
+        return response()->json(['message' => 'Successfully joined the group!', 'group' => $group], 200);
+    }
+
     public function show(Request $request, $id)
     {
-        // Added 'ledgerEntries' to fetch the hash chain
         $group = $request->user()->groups()
             ->with(['agreement', 'members', 'contributions', 'ledgerEntries'])
             ->findOrFail($id);

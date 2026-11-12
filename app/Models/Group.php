@@ -12,6 +12,7 @@ class Group extends Model
         'contribution_cents',
         'duration_months',
         'status',
+        'join_code',
     ];
 
     public function organizer()
