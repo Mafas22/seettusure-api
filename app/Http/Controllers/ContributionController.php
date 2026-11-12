@@ -8,6 +8,9 @@ use App\Models\LedgerEntry;
 use Illuminate\Support\Facades\DB;
 use Exception;
 use Carbon\Carbon;
+use Kreait\Laravel\Firebase\Facades\Firebase;
+use Kreait\Firebase\Messaging\CloudMessage;
+use Kreait\Firebase\Messaging\Notification;
 
 class ContributionController extends Controller
 {
@@ -54,9 +57,7 @@ class ContributionController extends Controller
                     ->count();
                 $periodNumber = $existingContributionsCount + 1;
 
-                // --- NEW: LATE FEE CALCULATION ---
-                // For demo purposes, we assume the due date is the 15th of the current month.
-                // If paid after the 15th, apply a 2% late fee.
+                // --- LATE FEE CALCULATION ---
                 $today = Carbon::now();
                 $dueDate = Carbon::now()->startOfMonth()->addDays(14); // 15th of the month
                 
@@ -74,7 +75,7 @@ class ContributionController extends Controller
                     'period_number' => $periodNumber,
                     'due_date' => $dueDate,
                     'amount_cents' => $request->amount_cents,
-                    'late_fee_cents' => $lateFeeCents, // Save the late fee
+                    'late_fee_cents' => $lateFeeCents,
                     'status' => $status,
                     'confirmed_at' => now(),
                 ]);
@@ -92,9 +93,43 @@ class ContributionController extends Controller
                 return [
                     'ledger_entry' => $ledgerEntry,
                     'late_fee_cents' => $lateFeeCents,
-                    'status' => $status
+                    'status' => $status,
+                    'period_number' => $periodNumber
                 ];
             });
+
+            // --- NOTIFICATION LOGIC ---
+            $request->user()->appNotifications()->create([
+                'group_id' => $group->id,
+                'title' => 'Contribution Recorded',
+                'message' => 'You successfully recorded a contribution of Rs. ' . number_format($request->amount_cents / 100, 2) . ' for Month ' . $result['period_number'] . '.'
+            ]);
+
+            if ($result['late_fee_cents'] > 0) {
+                $request->user()->appNotifications()->create([
+                    'group_id' => $group->id,
+                    'title' => 'Late Fee Applied',
+                    'message' => 'A late fee of Rs. ' . number_format($result['late_fee_cents'] / 100, 2) . ' was applied to your Month ' . $result['period_number'] . ' contribution.'
+                ]);
+            }
+
+            // --- PUSH NOTIFICATION (FCM V1) ---
+            if ($request->user()->fcm_token) {
+                try {
+                    $messaging = Firebase::messaging();
+                    $message = CloudMessage::fromArray([
+                        'token' => $request->user()->fcm_token,
+                        'notification' => [
+                            'title' => 'SeettuSure Payment Successful',
+                            'body' => 'Your contribution of Rs. ' . number_format($request->amount_cents / 100, 2) . ' was verified and saved.',
+                        ]
+                    ]);
+                    
+                    $messaging->send($message);
+                } catch (Exception $e) {
+                    \Log::error('FCM Push Error: ' . $e->getMessage());
+                }
+            }
 
             $message = 'Contribution recorded and cryptographically verified.';
             if ($result['late_fee_cents'] > 0) {

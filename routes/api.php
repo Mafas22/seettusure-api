@@ -9,6 +9,7 @@ use App\Http\Controllers\SettlementController;
 use App\Http\Controllers\SimulationController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ChatbotController;
+use App\Http\Controllers\NotificationController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -56,6 +57,8 @@ Route::middleware('auth:sanctum')->group(function () {
     // AI Chatbot Route
     Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);
 
-    Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);
-    Route::get('/v1/groups/{id}/chat/history', [ChatbotController::class, 'getHistory']);
+    // Notification Routes
+    Route::get('/v1/notifications', [NotificationController::class, 'index']);
+    Route::post('/v1/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
+    Route::post('/v1/notifications/token', [NotificationController::class, 'updateToken']); // <-- THIS WAS MISSING
 });
