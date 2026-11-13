@@ -10,7 +10,6 @@ use Exception;
 use Carbon\Carbon;
 use Kreait\Laravel\Firebase\Facades\Firebase;
 use Kreait\Firebase\Messaging\CloudMessage;
-use Kreait\Firebase\Messaging\Notification;
 
 class ContributionController extends Controller
 {
@@ -117,12 +116,30 @@ class ContributionController extends Controller
             if ($request->user()->fcm_token) {
                 try {
                     $messaging = Firebase::messaging();
+                    
+                    // Generate a unique tag so Android NEVER groups or silences the notification
+                    $uniqueTag = 'seettu_' . uniqid() . '_' . $result['period_number'];
+                    
                     $message = CloudMessage::fromArray([
                         'token' => $request->user()->fcm_token,
                         'notification' => [
                             'title' => 'SeettuSure Payment Successful',
-                            'body' => 'Your contribution of Rs. ' . number_format($request->amount_cents / 100, 2) . ' was verified and saved.',
-                        ]
+                            'body' => 'Month ' . $result['period_number'] . ' contribution of Rs. ' . number_format($request->amount_cents / 100, 2) . ' was verified.',
+                        ],
+                        'data' => [
+                            'period_number' => (string) $result['period_number'],
+                        ],
+                        'android' => [
+                            'priority' => 'high',
+                            'notification' => [
+                                'channel_id' => 'seettu_alerts_v7', 
+                                'sound' => 'default',
+                                'default_sound' => true,
+                                'default_vibrate_timings' => true,
+                                'visibility' => 'public',
+                                'tag' => $uniqueTag, // THIS FORCES SEPARATE ALERTS
+                            ],
+                        ],
                     ]);
                     
                     $messaging->send($message);
