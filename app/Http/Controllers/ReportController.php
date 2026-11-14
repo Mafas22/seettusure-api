@@ -2,29 +2,30 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
+use App\Services\SeettuCalculator;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Http\Request;
 
 class ReportController extends Controller
 {
-    public function generatePdf(Request $request, $id)
+    public function generatePdf(Request $request, $id, SeettuCalculator $calculator)
     {
         $group = $request->user()->groups()
-            ->with(['members', 'contributions', 'ledgerEntries'])
+            ->with(['members', 'contributions', 'ledgerEntries', 'agreement'])
             ->findOrFail($id);
 
-        $totalCollectedCents = $group->contributions->sum('amount_cents');
-        
+        $settlement = $calculator->settlement($group);
+
         $data = [
             'group' => $group,
-            'totalCollected' => $totalCollectedCents / 100,
+            'totalCollected' => $group->contributions->sum('amount_cents') / 100,
             'date' => now()->format('Y-m-d H:i:s'),
+            'settlement' => $settlement,
+            'policyLabel' => SeettuCalculator::POLICIES[$settlement['penalty_policy']]['label'],
         ];
 
-        // Load the view and generate the PDF
         $pdf = Pdf::loadView('pdf.report', $data);
-        
-        // Return the PDF as a download
+
         return $pdf->download('SeettuSure_Report_' . $group->name . '.pdf');
     }
 }

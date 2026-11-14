@@ -10,6 +10,7 @@
         table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
         th { background-color: #f2f2f2; }
+        .num { text-align: right; }
         .hash { font-family: monospace; font-size: 10px; word-break: break-all; }
     </style>
 </head>
@@ -24,8 +25,10 @@
     <div class="box">
         <h3>Financial Summary</h3>
         <p><strong>Monthly Contribution:</strong> Rs. {{ number_format($group->contribution_cents / 100, 2) }}</p>
-        <p><strong>Duration:</strong> {{ $group->duration_months }} months</p>
+        <p><strong>Duration:</strong> {{ $group->duration_months }} months ({{ $settlement['term_start'] }} to {{ $settlement['term_end'] }})</p>
+        <p><strong>Status:</strong> {{ ucfirst($settlement['status']) }}, month {{ $settlement['current_period'] }} of {{ $group->duration_months }}</p>
         <p><strong>Total Collected So Far:</strong> Rs. {{ number_format($totalCollected, 2) }}</p>
+        <p><strong>Penalty Rule:</strong> {{ $settlement['penalty_percent'] }}% &mdash; {{ $policyLabel }}</p>
     </div>
 
     <div class="box">
@@ -36,6 +39,32 @@
             @endforeach
         </ul>
     </div>
+
+    <h3>Settlement {{ $settlement['status'] === 'active' ? '(projected, assuming every member finishes)' : '' }}</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Member</th>
+                <th class="num">Paid</th>
+                <th class="num">Unpaid</th>
+                <th class="num">Late Fees</th>
+                <th class="num">Penalty</th>
+                <th class="num">Final Payout</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach($settlement['settlements'] as $row)
+                <tr>
+                    <td>{{ $row['name'] }}</td>
+                    <td class="num">Rs. {{ number_format($row['paid_cents'] / 100, 2) }}</td>
+                    <td class="num">Rs. {{ number_format($row['unpaid_cents'] / 100, 2) }}</td>
+                    <td class="num">Rs. {{ number_format($row['late_fees_cents'] / 100, 2) }}</td>
+                    <td class="num">Rs. {{ number_format($row['penalty_cents'] / 100, 2) }}</td>
+                    <td class="num"><strong>Rs. {{ number_format($row['final_payout_cents'] / 100, 2) }}</strong></td>
+                </tr>
+            @endforeach
+        </tbody>
+    </table>
 
     <h3>Cryptographic Ledger</h3>
     <table>

@@ -2,15 +2,16 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
 use App\Models\Contribution;
 use App\Models\LedgerEntry;
-use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
-use Exception;
+use App\Services\SeettuCalculator;
 use Carbon\Carbon;
-use Kreait\Laravel\Firebase\Facades\Firebase;
+use Exception;
+use Illuminate\Database\QueryException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Kreait\Firebase\Messaging\CloudMessage;
+use Kreait\Laravel\Firebase\Facades\Firebase;
 
 class ContributionController extends Controller
 {
@@ -23,6 +24,7 @@ class ContributionController extends Controller
 
         $user = $request->user();
         $group = $user->groups()->findOrFail($groupId);
+        $calculator = app(SeettuCalculator::class);
 
         // 1. The signing time must be recent
         try {
@@ -77,7 +79,7 @@ class ContributionController extends Controller
 
         // 5. Save contribution + ledger entry + signature atomically
         try {
-            $result = DB::transaction(function () use ($group, $user, $periodNumber, $amountCents, $canonicalRecord, $data, $key) {
+            $result = DB::transaction(function () use ($group, $user, $periodNumber, $amountCents, $canonicalRecord, $data, $key, $calculator) {
 
                 $lastEntry = LedgerEntry::where('group_id', $group->id)
                     ->orderBy('sequence', 'desc')
@@ -88,23 +90,16 @@ class ContributionController extends Controller
                 $prevHash = $lastEntry ? $lastEntry->record_hash : str_repeat('0', 64);
                 $recordHash = hash('sha256', $prevHash . "\n" . $canonicalRecord);
 
-                // --- LATE FEE CALCULATION (unchanged for now) ---
-                $today = Carbon::now();
-                $dueDate = Carbon::now()->startOfMonth()->addDays(14);
-
-                $lateFeeCents = 0;
-                $status = 'confirmed';
-
-                if ($today->gt($dueDate)) {
-                    $lateFeeCents = (int) round($amountCents * 0.02);
-                    $status = 'late';
-                }
+                // Real due date for this month, late fee after the grace period
+                $dueDate = $calculator->dueDate($group, $periodNumber);
+                $lateFeeCents = $calculator->lateFee($group, $amountCents, $dueDate, now());
+                $status = $lateFeeCents > 0 ? 'late' : 'confirmed';
 
                 $contribution = Contribution::create([
                     'group_id' => $group->id,
                     'user_id' => $user->id,
                     'period_number' => $periodNumber,
-                    'due_date' => $dueDate,
+                    'due_date' => $dueDate->toDateString(),
                     'amount_cents' => $amountCents,
                     'late_fee_cents' => $lateFeeCents,
                     'status' => $status,

@@ -2,52 +2,48 @@
 
 namespace App\Services;
 
-use Illuminate\Support\Facades\Http;
 use Exception;
+use Illuminate\Support\Facades\Http;
 
 class SeettuAIService
 {
     public function generateResponse($group, $user, $history, $newMessage)
     {
-        // 1. Gather real financial data
-        $totalCollectedCents = $group->contributions->sum('amount_cents');
-        $currentPeriod = $group->contributions->max('period_number') ?? 0;
-        $monthsLeft = max(0, $group->duration_months - $currentPeriod);
-        $memberCount = $group->members->count();
-        $memberNames = $group->members->pluck('name')->join(', ');
-        
-        $expectedTotalCents = $group->contribution_cents * $group->duration_months;
-        $penaltyRate = $group->agreement->penalty_rules['amount'] ?? 5;
-        
-        $myContributions = $group->contributions->where('user_id', $user->id);
-        $myPaidCents = $myContributions->sum('amount_cents');
-        $myLateFeesCents = $myContributions->sum('late_fee_cents');
-        
-        $myUnpaidCents = max(0, $expectedTotalCents - $myPaidCents);
-        
-        // Penalty only applies at the end of the term
-        $myPenaltyCents = 0;
-        if ($currentPeriod >= $group->duration_months && $myUnpaidCents > 0) {
-            $myPenaltyCents = (int) round($myUnpaidCents * ($penaltyRate / 100));
-        }
-        
-        $myFinalPayoutCents = $expectedTotalCents - $myLateFeesCents - $myPenaltyCents;
+        $group->loadMissing(['members', 'contributions', 'agreement']);
 
-        // 2. The STRICT Prompt
+        $calculator = app(SeettuCalculator::class);
+        $summary = $calculator->memberSummary($group, $user->id);
+        $settlement = $summary['settlement'];
+        $me = $summary['me'];
+        $missTwo = $summary['miss_last_two'];
+        $walkOut = $summary['walk_out'];
+
+        $money = fn ($cents) => 'Rs. ' . number_format(((int) $cents) / 100, 2);
+
+        $totalCollected = $group->contributions->sum('amount_cents');
+        $memberNames = $group->members->pluck('name')->join(', ');
+        $monthsLeft = max(0, $group->duration_months - $settlement['current_period']);
+        $policyLabel = SeettuCalculator::POLICIES[$settlement['penalty_policy']]['label'];
+
         $systemPrompt = "You are Seettu AI, an expert financial assistant for a Sri Lankan app managing 'Seettu' groups.\n"
-            . "CURRENT GROUP DATA:\n"
+            . "CURRENT GROUP DATA (computed by the app's calculation engine):\n"
             . "- Group Name: {$group->name}\n"
-            . "- Monthly Amount: Rs. " . ($group->contribution_cents / 100) . "\n"
-            . "- Duration: {$group->duration_months} months\n"
-            . "- Total Collected: Rs. " . ($totalCollectedCents / 100) . "\n"
-            . "- Current Month: {$currentPeriod}\n"
+            . "- Monthly Amount: " . $money($group->contribution_cents) . "\n"
+            . "- Duration: {$group->duration_months} months ({$settlement['term_start']} to {$settlement['term_end']})\n"
+            . "- Status: {$settlement['status']}, currently month {$settlement['current_period']}\n"
             . "- Months Remaining: {$monthsLeft}\n"
-            . "- Members ({$memberCount}): {$memberNames}\n"
-            . "- User's Estimated Final Payout (If they finish the group): Rs. " . ($myFinalPayoutCents / 100) . "\n"
-            . "- User's Late Fees Paid: Rs. " . ($myLateFeesCents / 100) . "\n\n"
+            . "- Total Collected by the group: " . $money($totalCollected) . "\n"
+            . "- Members ({$group->members->count()}): {$memberNames}\n"
+            . "- Penalty rule: {$settlement['penalty_percent']}% ({$policyLabel})\n\n"
+            . "THIS USER'S FIGURES:\n"
+            . "- Paid so far: " . $money($me['paid_cents']) . "\n"
+            . "- Late fees so far: " . $money($me['late_fees_cents']) . "\n"
+            . "- Projected payout if they finish all months: " . $money($me['final_payout_cents']) . "\n"
+            . "- If they miss the last 2 months: penalty " . $money($missTwo['simulated_penalty_cents']) . ", payout " . $money($missTwo['simulated_final_payout_cents']) . "\n"
+            . "- If they walk out now: penalty " . $money($walkOut['simulated_penalty_cents']) . ", refund " . $money($walkOut['simulated_final_payout_cents']) . " (released at the end of the term)\n\n"
             . "STRICT INSTRUCTIONS:\n"
-            . "1. ONLY use the data above for financial answers. Never invent numbers.\n"
-            . "2. IMPORTANT BUSINESS LOGIC: Late fees are separate from penalties. A 5% penalty is ONLY applied if a user misses the last 2 months or walks out. Do not tell the user they have a penalty right now if the group is still active.\n"
+            . "1. ONLY use the figures above for financial answers. Never invent or recalculate numbers.\n"
+            . "2. Late fees are separate from penalties. A penalty applies only if a member misses the last 2 months or walks out. Do not say the user has a penalty right now if the group is active.\n"
             . "3. LANGUAGE RULES (CRITICAL):\n"
             . "   - If the user speaks in English, reply in English.\n"
             . "   - If the user speaks in Singlish (English letters, Sinhala words e.g. 'mage payout eka kiyada?'), reply in Singlish.\n"
@@ -55,30 +51,34 @@ class SeettuAIService
             . "   - DO NOT use native Sinhala or Tamil scripts unless the user explicitly types in those scripts.\n"
             . "4. FORMATTING: Use Markdown. Use bullet points. Bold numbers (e.g., **Rs. 5,000**). Keep it neat and professional.";
 
-        // 3. Build Message Array
         $messages = [['role' => 'system', 'content' => $systemPrompt]];
-        
+
         foreach ($history as $msg) {
             $messages[] = ['role' => $msg['role'], 'content' => $msg['content']];
         }
-        
+
         $messages[] = ['role' => 'user', 'content' => $newMessage];
 
-        // 4. Call Groq
         $apiKey = env('GROQ_API_KEY');
-        if (!$apiKey) throw new Exception("GROQ_API_KEY is missing.");
+        if (!$apiKey) {
+            throw new Exception('GROQ_API_KEY is missing.');
+        }
 
-        $response = Http::withoutVerifying()
-            ->timeout(60)
-            ->withHeaders([
-                'Authorization' => 'Bearer ' . $apiKey,
-                'Content-Type' => 'application/json',
-            ])
-            ->post("https://api.groq.com/openai/v1/chat/completions", [
-                'model' => 'openai/gpt-oss-120b',
-                'messages' => $messages,
-                'temperature' => 0.3,
-            ]);
+        $http = Http::timeout(60)->withHeaders([
+            'Authorization' => 'Bearer ' . $apiKey,
+            'Content-Type' => 'application/json',
+        ]);
+
+        // Certificate checking is only skipped on the local dev machine
+        if (app()->isLocal()) {
+            $http = $http->withoutVerifying();
+        }
+
+        $response = $http->post('https://api.groq.com/openai/v1/chat/completions', [
+            'model' => 'openai/gpt-oss-120b',
+            'messages' => $messages,
+            'temperature' => 0.3,
+        ]);
 
         if ($response->failed()) {
             throw new Exception($response->body());

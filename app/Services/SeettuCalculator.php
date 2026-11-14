@@ -1,0 +1,265 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Group;
+use Carbon\Carbon;
+
+class SeettuCalculator
+{
+    public const POLICIES = [
+        'pct_unpaid' => [
+            'label' => 'Percentage of unpaid amount',
+            'description' => 'Penalty = penalty % of the months not paid.',
+        ],
+        'pct_total' => [
+            'label' => 'Percentage of total Seettu',
+            'description' => 'Penalty = penalty % of the full agreed total.',
+        ],
+        'flat_one_month' => [
+            'label' => 'Flat: one month contribution',
+            'description' => 'Penalty = one monthly contribution.',
+        ],
+    ];
+
+    // ---------- time model ----------
+
+    public function startDate(Group $group): Carbon
+    {
+        return $group->created_at->copy()->startOfDay();
+    }
+
+    public function dueDate(Group $group, int $period): Carbon
+    {
+        return $this->startDate($group)->addMonthsNoOverflow(max(0, $period - 1));
+    }
+
+    public function lateFee(Group $group, int $amountCents, Carbon $dueDate, Carbon $paidAt): int
+    {
+        $deadline = $dueDate->copy()->addDays((int) config('seettu.grace_days', 5))->endOfDay();
+        if ($paidAt->lte($deadline)) {
+            return 0;
+        }
+        return (int) round($amountCents * ((float) config('seettu.late_fee_percent', 2)) / 100);
+    }
+
+    public function timeState(Group $group, ?Carbon $now = null): array
+    {
+        $now = $now ?? now();
+        $start = $this->startDate($group);
+        $end = $start->copy()->addMonthsNoOverflow((int) $group->duration_months);
+        $elapsed = max(0, (int) floor($start->diffInMonths($now)));
+
+        return [
+            'start' => $start->toDateString(),
+            'end' => $end->toDateString(),
+            'current_period' => min((int) $group->duration_months, $elapsed + 1),
+            'ended' => $now->gte($end),
+        ];
+    }
+
+    // ---------- settings ----------
+
+    public function penaltyPercent(Group $group): float
+    {
+        return (float) data_get($group->agreement, 'penalty_rules.amount', config('seettu.penalty_percent', 5));
+    }
+
+    public function primaryPolicy(Group $group): string
+    {
+        $policy = data_get($group->agreement, 'penalty_rules.policy', config('seettu.default_policy', 'pct_unpaid'));
+        return array_key_exists($policy, self::POLICIES) ? $policy : 'pct_unpaid';
+    }
+
+    // ---------- core maths ----------
+
+    public function penaltyFor(string $policy, int $unpaid, int $expected, int $monthly, float $pct): int
+    {
+        if ($unpaid <= 0) {
+            return 0;
+        }
+
+        return match ($policy) {
+            'pct_total' => (int) round($expected * $pct / 100),
+            'flat_one_month' => $monthly,
+            default => (int) round($unpaid * $pct / 100),
+        };
+    }
+
+    public function evaluate(int $paid, int $late, int $expected, int $monthly, float $pct, string $policy, bool $applyPenalty, bool $refund = true): array
+    {
+        $unpaid = max(0, $expected - $paid);
+        $penalty = $applyPenalty ? $this->penaltyFor($policy, $unpaid, $expected, $monthly, $pct) : 0;
+        $payout = $refund ? max(0, $paid - $penalty - $late) : 0;
+
+        return [
+            'paid' => $paid,
+            'unpaid' => $unpaid,
+            'penalty' => $penalty,
+            'late' => $late,
+            'payout' => $payout,
+        ];
+    }
+
+    private function facts(Group $group, int $userId): array
+    {
+        $mine = $group->contributions->where('user_id', $userId);
+
+        return [
+            'expected' => (int) $group->contribution_cents * (int) $group->duration_months,
+            'monthly' => (int) $group->contribution_cents,
+            'paid' => (int) $mine->sum('amount_cents'),
+            'late' => (int) $mine->sum('late_fee_cents'),
+            'paid_months' => $mine->count(),
+        ];
+    }
+
+    // ---------- settlement ----------
+
+    public function settlement(Group $group, ?Carbon $now = null): array
+    {
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+
+        $time = $this->timeState($group, $now);
+        $policy = $this->primaryPolicy($group);
+        $pct = $this->penaltyPercent($group);
+
+        $rows = [];
+        foreach ($group->members as $member) {
+            $f = $this->facts($group, $member->id);
+
+            // Active group: projection assuming the member finishes. Ended group: what really happened.
+            $paidForCalc = $time['ended'] ? $f['paid'] : $f['expected'];
+            $e = $this->evaluate($paidForCalc, $f['late'], $f['expected'], $f['monthly'], $pct, $policy, $time['ended']);
+
+            $rows[] = [
+                'user_id' => $member->id,
+                'name' => $member->name,
+                'role' => $member->pivot->role ?? 'member',
+                'expected_cents' => $f['expected'],
+                'paid_cents' => $f['paid'],
+                'late_fees_cents' => $f['late'],
+                'unpaid_cents' => max(0, $f['expected'] - $f['paid']),
+                'penalty_cents' => $e['penalty'],
+                'final_payout_cents' => $e['payout'],
+            ];
+        }
+
+        return [
+            'group_name' => $group->name,
+            'duration_months' => (int) $group->duration_months,
+            'monthly_cents' => (int) $group->contribution_cents,
+            'status' => $time['ended'] ? 'ended' : 'active',
+            'current_period' => $time['current_period'],
+            'term_start' => $time['start'],
+            'term_end' => $time['end'],
+            'penalty_percent' => $pct,
+            'penalty_policy' => $policy,
+            'settlements' => $rows,
+        ];
+    }
+
+    // ---------- simulation ----------
+
+    public function simulate(Group $group, string $scenario, ?string $policy = null): array
+    {
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+
+        $primary = ($policy && array_key_exists($policy, self::POLICIES)) ? $policy : $this->primaryPolicy($group);
+        $pct = $this->penaltyPercent($group);
+        $refund = $scenario === 'walk_out' ? (bool) config('seettu.walkout_refund', true) : true;
+
+        $current = [];
+        $simulated = [];
+        $comparison = [];
+
+        foreach (array_keys(self::POLICIES) as $key) {
+            $comparison[$key] = [
+                'policy' => $key,
+                'label' => self::POLICIES[$key]['label'],
+                'description' => self::POLICIES[$key]['description'],
+                'members' => [],
+                'total_penalty_cents' => 0,
+                'total_loss_cents' => 0,
+                'total_unpaid_cents' => 0,
+            ];
+        }
+
+        foreach ($group->members as $member) {
+            $f = $this->facts($group, $member->id);
+
+            $baseline = $this->evaluate($f['expected'], $f['late'], $f['expected'], $f['monthly'], $pct, $primary, false);
+
+            $simPaid = $scenario === 'miss_last_two'
+                ? $f['monthly'] * max(0, (int) $group->duration_months - 2)
+                : $f['paid'];
+
+            $current[] = [
+                'user_id' => $member->id,
+                'name' => $member->name,
+                'final_payout_cents' => $baseline['payout'],
+            ];
+
+            foreach (array_keys(self::POLICIES) as $key) {
+                $e = $this->evaluate($simPaid, $f['late'], $f['expected'], $f['monthly'], $pct, $key, true, $refund);
+                $loss = max(0, $baseline['payout'] - $e['payout']);
+
+                $comparison[$key]['members'][] = [
+                    'name' => $member->name,
+                    'penalty_cents' => $e['penalty'],
+                    'payout_cents' => $e['payout'],
+                    'loss_cents' => $loss,
+                ];
+                $comparison[$key]['total_penalty_cents'] += $e['penalty'];
+                $comparison[$key]['total_loss_cents'] += $loss;
+                $comparison[$key]['total_unpaid_cents'] += $e['unpaid'];
+
+                if ($key === $primary) {
+                    $simulated[] = [
+                        'user_id' => $member->id,
+                        'name' => $member->name,
+                        'simulated_paid_cents' => $simPaid,
+                        'simulated_shortfall_cents' => $e['unpaid'],
+                        'simulated_penalty_cents' => $e['penalty'],
+                        'simulated_final_payout_cents' => $e['payout'],
+                        'payout_difference_cents' => $loss,
+                    ];
+                }
+            }
+        }
+
+        foreach ($comparison as $key => $row) {
+            $comparison[$key]['recovery_percent'] = $row['total_unpaid_cents'] > 0
+                ? round($row['total_penalty_cents'] / $row['total_unpaid_cents'] * 100, 1)
+                : 0;
+        }
+
+        return [
+            'group_name' => $group->name,
+            'scenario' => $scenario === 'miss_last_two' ? 'Missing the last 2 months' : 'Walking out halfway',
+            'policy' => $primary,
+            'penalty_percent' => $pct,
+            'walkout_refund' => (bool) config('seettu.walkout_refund', true),
+            'current_state' => $current,
+            'simulated_state' => $simulated,
+            'policy_comparison' => array_values($comparison),
+        ];
+    }
+
+    // ---------- one member's full picture (used by the chatbot) ----------
+
+    public function memberSummary(Group $group, int $userId): array
+    {
+        $settlement = $this->settlement($group);
+        $row = collect($settlement['settlements'])->firstWhere('user_id', $userId);
+
+        $pick = fn (array $sim) => collect($sim['simulated_state'])->firstWhere('user_id', $userId);
+
+        return [
+            'settlement' => $settlement,
+            'me' => $row,
+            'miss_last_two' => $pick($this->simulate($group, 'miss_last_two')),
+            'walk_out' => $pick($this->simulate($group, 'walk_out')),
+        ];
+    }
+}
