@@ -10,47 +10,39 @@ use App\Http\Controllers\SimulationController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ChatbotController;
 use App\Http\Controllers\NotificationController;
+use App\Http\Controllers\KeyController;
+use App\Http\Controllers\LedgerController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
 
-// Cryptographic signature verification test
-Route::post('/v1/verify-signature', function (Request $request) {
-    $publicKey = base64_decode($request->input('public_key'));
-    $message = $request->input('message');
-    $signature = base64_decode($request->input('signature'));
-
-    $isValid = sodium_crypto_sign_verify_detached($signature, $message, $publicKey);
-
-    return response()->json([
-        'valid' => $isValid,
-        'received_message' => $message,
-    ]);
-});
-
-// Public Auth Routes
-Route::post('/v1/register', [AuthController::class, 'register']);
-Route::post('/v1/login', [AuthController::class, 'login']);
+// Public Auth Routes (rate limited)
+Route::post('/v1/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
+Route::post('/v1/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 
 // Protected Routes (Require Login)
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/v1/user', function (Request $request) {
         return $request->user();
     });
-    
+
+    // Signing key registry
+    Route::post('/v1/keys', [KeyController::class, 'store']);
+
     // Group Routes
     Route::get('/v1/groups', [GroupController::class, 'index']);
     Route::post('/v1/groups', [GroupController::class, 'store']);
-    Route::post('/v1/groups/join', [GroupController::class, 'join']);
+    Route::post('/v1/groups/join', [GroupController::class, 'join'])->middleware('throttle:20,1');
     Route::get('/v1/groups/{id}', [GroupController::class, 'show']);
-    
+
     // Contribution / Ledger Routes
     Route::post('/v1/groups/{id}/contributions', [ContributionController::class, 'store']);
-    
+    Route::get('/v1/groups/{id}/ledger/verify', [LedgerController::class, 'verify']);
+
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);
     Route::post('/v1/groups/{id}/simulate', [SimulationController::class, 'simulate']);
-    
+
     // PDF Report Route
     Route::get('/v1/groups/{id}/report', [ReportController::class, 'generatePdf']);
 
@@ -60,5 +52,5 @@ Route::middleware('auth:sanctum')->group(function () {
     // Notification Routes
     Route::get('/v1/notifications', [NotificationController::class, 'index']);
     Route::post('/v1/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
-    Route::post('/v1/notifications/token', [NotificationController::class, 'updateToken']); // <-- THIS WAS MISSING
+    Route::post('/v1/notifications/token', [NotificationController::class, 'updateToken']);
 });

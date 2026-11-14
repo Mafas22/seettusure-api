@@ -70,23 +70,26 @@ class GroupController extends Controller
 
     public function show(Request $request, $id)
     {
+        $userId = $request->user()->id;
+
         $group = $request->user()->groups()
-            ->with(['agreement', 'members', 'contributions', 'ledgerEntries'])
+            ->with(['agreement', 'members:id,name', 'contributions', 'ledgerEntries'])
             ->findOrFail($id);
 
-        // --- NEW: FINANCIAL SUMMARY CALCULATION ---
         $totalCollectedCents = $group->contributions->sum('amount_cents');
         $currentPeriod = $group->contributions->max('period_number') ?? 0;
         $monthsRemaining = max(0, $group->duration_months - $currentPeriod);
         $totalMembers = $group->members->count();
+        $myPaid = $group->contributions->where('user_id', $userId)->count();
 
-        // We append this summary to the group JSON without breaking existing structures
         $groupData = $group->toArray();
         $groupData['summary'] = [
             'total_collected_cents' => $totalCollectedCents,
             'current_period' => $currentPeriod,
             'months_remaining' => $monthsRemaining,
             'total_members' => $totalMembers,
+            'my_paid_count' => $myPaid,
+            'my_next_period' => $myPaid + 1,
         ];
 
         return response()->json($groupData);

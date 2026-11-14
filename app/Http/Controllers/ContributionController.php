@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\Contribution;
 use App\Models\LedgerEntry;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Exception;
 use Carbon\Carbon;
@@ -15,33 +16,69 @@ class ContributionController extends Controller
 {
     public function store(Request $request, $groupId)
     {
-        $request->validate([
-            'amount_cents' => 'required|integer|min:100',
-            'canonical_record' => 'required|string',
+        $data = $request->validate([
             'signature' => 'required|string',
-            'public_key' => 'required|string',
+            'signed_at' => ['required', 'string', 'regex:/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/'],
         ]);
 
-        $group = $request->user()->groups()->findOrFail($groupId);
+        $user = $request->user();
+        $group = $user->groups()->findOrFail($groupId);
 
-        // 1. Verify the Ed25519 Signature
-        $publicKey = base64_decode($request->public_key);
-        $signature = base64_decode($request->signature);
-        
-        $isValid = sodium_crypto_sign_verify_detached(
-            $signature, 
-            $request->canonical_record, 
-            $publicKey
+        // 1. The signing time must be recent
+        try {
+            $signedAt = Carbon::parse($data['signed_at']);
+        } catch (Exception $e) {
+            return response()->json(['message' => 'Invalid signing time.'], 422);
+        }
+        if (abs(now()->timestamp - $signedAt->timestamp) > 600) {
+            return response()->json(['message' => 'Signature is too old. Please try again.'], 422);
+        }
+
+        // 2. The server decides the period and the amount
+        $periodNumber = Contribution::where('group_id', $group->id)
+            ->where('user_id', $user->id)
+            ->count() + 1;
+
+        if ($periodNumber > $group->duration_months) {
+            return response()->json(['message' => 'All months of this Seettu are already paid.'], 422);
+        }
+
+        $amountCents = (int) $group->contribution_cents;
+
+        // 3. The server rebuilds the exact record that must have been signed
+        $canonicalRecord = sprintf(
+            '{"v":2,"group_id":%d,"user_id":%d,"period":%d,"amount_cents":%d,"signed_at":"%s"}',
+            $group->id,
+            $user->id,
+            $periodNumber,
+            $amountCents,
+            $data['signed_at']
         );
 
-        if (!$isValid) {
+        // 4. Verify against the REGISTERED key, never a key sent in the request
+        $key = DB::table('member_keys')
+            ->where('user_id', $user->id)
+            ->where('status', 'active')
+            ->first();
+
+        if (!$key) {
+            return response()->json(['message' => 'No signing key registered for this account.'], 428);
+        }
+
+        $publicKey = base64_decode($key->public_key, true);
+        $signature = base64_decode($data['signature'], true);
+
+        if ($publicKey === false || $signature === false
+            || strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES
+            || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES
+            || !sodium_crypto_sign_verify_detached($signature, $canonicalRecord, $publicKey)) {
             return response()->json(['message' => 'Invalid cryptographic signature.'], 403);
         }
 
-        // 2. Save to Database in a Transaction
+        // 5. Save contribution + ledger entry + signature atomically
         try {
-            $result = DB::transaction(function () use ($request, $group) {
-                
+            $result = DB::transaction(function () use ($group, $user, $periodNumber, $amountCents, $canonicalRecord, $data, $key) {
+
                 $lastEntry = LedgerEntry::where('group_id', $group->id)
                     ->orderBy('sequence', 'desc')
                     ->lockForUpdate()
@@ -49,31 +86,26 @@ class ContributionController extends Controller
 
                 $sequence = $lastEntry ? $lastEntry->sequence + 1 : 1;
                 $prevHash = $lastEntry ? $lastEntry->record_hash : str_repeat('0', 64);
-                $recordHash = hash('sha256', $request->canonical_record);
+                $recordHash = hash('sha256', $prevHash . "\n" . $canonicalRecord);
 
-                $existingContributionsCount = Contribution::where('group_id', $group->id)
-                    ->where('user_id', $request->user()->id)
-                    ->count();
-                $periodNumber = $existingContributionsCount + 1;
-
-                // --- LATE FEE CALCULATION ---
+                // --- LATE FEE CALCULATION (unchanged for now) ---
                 $today = Carbon::now();
-                $dueDate = Carbon::now()->startOfMonth()->addDays(14); // 15th of the month
-                
+                $dueDate = Carbon::now()->startOfMonth()->addDays(14);
+
                 $lateFeeCents = 0;
                 $status = 'confirmed';
-                
+
                 if ($today->gt($dueDate)) {
-                    $lateFeeCents = (int) round($request->amount_cents * 0.02); // 2% fee
+                    $lateFeeCents = (int) round($amountCents * 0.02);
                     $status = 'late';
                 }
 
                 $contribution = Contribution::create([
                     'group_id' => $group->id,
-                    'user_id' => $request->user()->id,
+                    'user_id' => $user->id,
                     'period_number' => $periodNumber,
                     'due_date' => $dueDate,
-                    'amount_cents' => $request->amount_cents,
+                    'amount_cents' => $amountCents,
                     'late_fee_cents' => $lateFeeCents,
                     'status' => $status,
                     'confirmed_at' => now(),
@@ -84,82 +116,89 @@ class ContributionController extends Controller
                     'sequence' => $sequence,
                     'entry_type' => 'contribution',
                     'contribution_id' => $contribution->id,
-                    'canonical_record' => $request->canonical_record,
+                    'canonical_record' => $canonicalRecord,
                     'record_hash' => $recordHash,
                     'prev_hash' => $prevHash,
                 ]);
 
+                DB::table('ledger_signatures')->insert([
+                    'ledger_entry_id' => $ledgerEntry->id,
+                    'member_key_id' => $key->id,
+                    'role' => 'member',
+                    'signature' => $data['signature'],
+                    'created_at' => now(),
+                ]);
+
                 return [
-                    'ledger_entry' => $ledgerEntry,
+                    'sequence' => $sequence,
+                    'record_hash' => $recordHash,
                     'late_fee_cents' => $lateFeeCents,
                     'status' => $status,
-                    'period_number' => $periodNumber
+                    'period_number' => $periodNumber,
                 ];
             });
-
-            // --- NOTIFICATION LOGIC ---
-            $request->user()->appNotifications()->create([
-                'group_id' => $group->id,
-                'title' => 'Contribution Recorded',
-                'message' => 'You successfully recorded a contribution of Rs. ' . number_format($request->amount_cents / 100, 2) . ' for Month ' . $result['period_number'] . '.'
-            ]);
-
-            if ($result['late_fee_cents'] > 0) {
-                $request->user()->appNotifications()->create([
-                    'group_id' => $group->id,
-                    'title' => 'Late Fee Applied',
-                    'message' => 'A late fee of Rs. ' . number_format($result['late_fee_cents'] / 100, 2) . ' was applied to your Month ' . $result['period_number'] . ' contribution.'
-                ]);
-            }
-
-            // --- PUSH NOTIFICATION (FCM V1) ---
-            if ($request->user()->fcm_token) {
-                try {
-                    $messaging = Firebase::messaging();
-                    
-                    // Generate a unique tag so Android NEVER groups or silences the notification
-                    $uniqueTag = 'seettu_' . uniqid() . '_' . $result['period_number'];
-                    
-                    $message = CloudMessage::fromArray([
-                        'token' => $request->user()->fcm_token,
-                        'notification' => [
-                            'title' => 'SeettuSure Payment Successful',
-                            'body' => 'Month ' . $result['period_number'] . ' contribution of Rs. ' . number_format($request->amount_cents / 100, 2) . ' was verified.',
-                        ],
-                        'data' => [
-                            'period_number' => (string) $result['period_number'],
-                        ],
-                        'android' => [
-                            'priority' => 'high',
-                            'notification' => [
-                                'channel_id' => 'seettu_alerts_v7', 
-                                'sound' => 'default',
-                                'default_sound' => true,
-                                'default_vibrate_timings' => true,
-                                'visibility' => 'public',
-                                'tag' => $uniqueTag, // THIS FORCES SEPARATE ALERTS
-                            ],
-                        ],
-                    ]);
-                    
-                    $messaging->send($message);
-                } catch (Exception $e) {
-                    \Log::error('FCM Push Error: ' . $e->getMessage());
-                }
-            }
-
-            $message = 'Contribution recorded and cryptographically verified.';
-            if ($result['late_fee_cents'] > 0) {
-                $message .= ' A late fee of Rs. ' . ($result['late_fee_cents'] / 100) . ' was applied.';
-            }
-
-            return response()->json([
-                'message' => $message,
-                'data' => $result
-            ], 201);
-
+        } catch (QueryException $e) {
+            \Log::error('Contribution save failed: ' . $e->getMessage());
+            return response()->json(['message' => 'This month was already recorded, or another payment is in progress. Please refresh.'], 409);
         } catch (Exception $e) {
-            return response()->json(['message' => 'Database error: ' . $e->getMessage()], 500);
+            \Log::error('Contribution save failed: ' . $e->getMessage());
+            return response()->json(['message' => 'Could not save the contribution.'], 500);
         }
+
+        // --- IN-APP NOTIFICATIONS ---
+        $user->appNotifications()->create([
+            'group_id' => $group->id,
+            'title' => 'Contribution Recorded',
+            'message' => 'You successfully recorded a contribution of Rs. ' . number_format($amountCents / 100, 2) . ' for Month ' . $result['period_number'] . '.'
+        ]);
+
+        if ($result['late_fee_cents'] > 0) {
+            $user->appNotifications()->create([
+                'group_id' => $group->id,
+                'title' => 'Late Fee Applied',
+                'message' => 'A late fee of Rs. ' . number_format($result['late_fee_cents'] / 100, 2) . ' was applied to your Month ' . $result['period_number'] . ' contribution.'
+            ]);
+        }
+
+        // --- PUSH NOTIFICATION (FCM V1) ---
+        if ($user->fcm_token) {
+            try {
+                $fcm = CloudMessage::fromArray([
+                    'token' => $user->fcm_token,
+                    'notification' => [
+                        'title' => 'SeettuSure Payment Successful',
+                        'body' => 'Month ' . $result['period_number'] . ' contribution of Rs. ' . number_format($amountCents / 100, 2) . ' was verified.',
+                    ],
+                    'data' => [
+                        'period_number' => (string) $result['period_number'],
+                    ],
+                    'android' => [
+                        'priority' => 'high',
+                        'notification' => [
+                            'channel_id' => 'seettu_alerts_v7',
+                            'sound' => 'default',
+                            'default_sound' => true,
+                            'default_vibrate_timings' => true,
+                            'visibility' => 'public',
+                            'tag' => 'seettu_' . uniqid() . '_' . $result['period_number'],
+                        ],
+                    ],
+                ]);
+
+                Firebase::messaging()->send($fcm);
+            } catch (Exception $e) {
+                \Log::error('FCM Push Error: ' . $e->getMessage());
+            }
+        }
+
+        $message = 'Contribution recorded and cryptographically verified.';
+        if ($result['late_fee_cents'] > 0) {
+            $message .= ' A late fee of Rs. ' . ($result['late_fee_cents'] / 100) . ' was applied.';
+        }
+
+        return response()->json([
+            'message' => $message,
+            'data' => $result,
+        ], 201);
     }
 }
