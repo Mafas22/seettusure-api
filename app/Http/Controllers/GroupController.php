@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Group;
+use App\Services\SeettuCalculator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -68,7 +69,7 @@ class GroupController extends Controller
         return response()->json(['message' => 'Successfully joined the group!', 'group' => $group], 200);
     }
 
-    public function show(Request $request, $id)
+    public function show(Request $request, $id, SeettuCalculator $calculator)
     {
         $userId = $request->user()->id;
 
@@ -76,8 +77,10 @@ class GroupController extends Controller
             ->with(['agreement', 'members:id,name', 'contributions', 'ledgerEntries'])
             ->findOrFail($id);
 
+        $time = $calculator->timeState($group);
+
         $totalCollectedCents = $group->contributions->sum('amount_cents');
-        $currentPeriod = $group->contributions->max('period_number') ?? 0;
+        $currentPeriod = $time['current_period'];
         $monthsRemaining = max(0, $group->duration_months - $currentPeriod);
         $totalMembers = $group->members->count();
         $myPaid = $group->contributions->where('user_id', $userId)->count();
@@ -90,6 +93,9 @@ class GroupController extends Controller
             'total_members' => $totalMembers,
             'my_paid_count' => $myPaid,
             'my_next_period' => $myPaid + 1,
+            'term_start' => $time['start'],
+            'term_end' => $time['end'],
+            'status' => $time['ended'] ? 'ended' : 'active',
         ];
 
         return response()->json($groupData);
