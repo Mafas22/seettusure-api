@@ -45,6 +45,14 @@ class ContributionController extends Controller
             return response()->json(['message' => 'All months of this Seettu are already paid.'], 422);
         }
 
+        // 2b. Rule A: a month can only be paid once it is due
+        $dueDate = $calculator->dueDate($group, $periodNumber);
+        if ($dueDate->gt(now()->endOfDay())) {
+            return response()->json([
+                'message' => 'Month ' . $periodNumber . ' is not due yet. It opens on ' . $dueDate->format('Y-m-d') . '.',
+            ], 422);
+        }
+
         $amountCents = (int) $group->contribution_cents;
 
         // 3. The server rebuilds the exact record that must have been signed
@@ -79,7 +87,7 @@ class ContributionController extends Controller
 
         // 5. Save contribution + ledger entry + signature atomically
         try {
-            $result = DB::transaction(function () use ($group, $user, $periodNumber, $amountCents, $canonicalRecord, $data, $key, $calculator) {
+            $result = DB::transaction(function () use ($group, $user, $periodNumber, $amountCents, $canonicalRecord, $data, $key, $calculator, $dueDate) {
 
                 $lastEntry = LedgerEntry::where('group_id', $group->id)
                     ->orderBy('sequence', 'desc')
@@ -90,8 +98,6 @@ class ContributionController extends Controller
                 $prevHash = $lastEntry ? $lastEntry->record_hash : str_repeat('0', 64);
                 $recordHash = hash('sha256', $prevHash . "\n" . $canonicalRecord);
 
-                // Real due date for this month, late fee after the grace period
-                $dueDate = $calculator->dueDate($group, $periodNumber);
                 $lateFeeCents = $calculator->lateFee($group, $amountCents, $dueDate, now());
                 $status = $lateFeeCents > 0 ? 'late' : 'confirmed';
 

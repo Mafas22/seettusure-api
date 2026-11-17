@@ -85,6 +85,18 @@ class GroupController extends Controller
         $totalMembers = $group->members->count();
         $myPaid = $group->contributions->where('user_id', $userId)->count();
 
+        // Next month this user must pay, and whether it can be paid yet
+        $nextPeriod = $myPaid + 1;
+        $allPaid = $nextPeriod > $group->duration_months;
+        $nextDue = $allPaid ? null : $calculator->dueDate($group, $nextPeriod);
+        $nextOpen = !$allPaid && $nextDue->lte(now()->endOfDay());
+
+        // Positive = months ahead of the calendar, negative = months behind
+        $ahead = $myPaid - $currentPeriod;
+        if ($time['ended']) {
+            $ahead = $myPaid - (int) $group->duration_months;
+        }
+
         $groupData = $group->toArray();
         $groupData['summary'] = [
             'total_collected_cents' => $totalCollectedCents,
@@ -92,7 +104,11 @@ class GroupController extends Controller
             'months_remaining' => $monthsRemaining,
             'total_members' => $totalMembers,
             'my_paid_count' => $myPaid,
-            'my_next_period' => $myPaid + 1,
+            'my_next_period' => $nextPeriod,
+            'my_next_due' => $nextDue ? $nextDue->toDateString() : null,
+            'my_next_open' => $nextOpen,
+            'my_all_paid' => $allPaid,
+            'my_ahead_months' => $ahead,
             'term_start' => $time['start'],
             'term_end' => $time['end'],
             'status' => $time['ended'] ? 'ended' : 'active',
