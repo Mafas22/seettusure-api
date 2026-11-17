@@ -20,6 +20,11 @@ class Group extends Model
         return $this->belongsTo(User::class, 'organizer_id');
     }
 
+    public function isOrganizedBy($userId): bool
+    {
+        return (int) $this->organizer_id === (int) $userId;
+    }
+
     public function members()
     {
         return $this->belongsToMany(User::class)->withPivot('role')->withTimestamps();

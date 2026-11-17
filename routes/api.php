@@ -19,12 +19,17 @@ Route::get('/v1/health', fn () => ['status' => 'ok']);
 // Public Auth Routes (rate limited)
 Route::post('/v1/register', [AuthController::class, 'register'])->middleware('throttle:10,1');
 Route::post('/v1/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+Route::post('/v1/password/forgot', [AuthController::class, 'forgotPassword'])->middleware('throttle:5,1');
+Route::post('/v1/password/reset', [AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
 
 // Protected Routes (Require Login)
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/v1/user', function (Request $request) {
         return $request->user();
     });
+    Route::post('/v1/logout', [AuthController::class, 'logout']);
+    Route::put('/v1/profile', [AuthController::class, 'updateProfile']);
+    Route::post('/v1/profile/password', [AuthController::class, 'changePassword'])->middleware('throttle:10,1');
 
     // Signing key registry
     Route::post('/v1/keys', [KeyController::class, 'store']);

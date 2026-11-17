@@ -14,6 +14,7 @@ class User extends Authenticatable
     protected $fillable = [
         'name',
         'email',
+        'phone',
         'password',
         'fcm_token',
     ];
@@ -21,6 +22,7 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'fcm_token',
     ];
 
     protected function casts(): array
@@ -30,7 +32,7 @@ class User extends Authenticatable
             'password' => 'hashed',
         ];
     }
-    
+
     public function groups()
     {
         return $this->belongsToMany(Group::class)->withPivot('role')->withTimestamps();
