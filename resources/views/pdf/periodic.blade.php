@@ -22,9 +22,13 @@
         <strong>Generated On:</strong> {{ $generated }}
     </div>
 
+    @php
+        $unit = $group->periodUnit();
+        $unitLabel = $group->periodLabel();
+    @endphp
     <div class="box">
         <h3>Summary</h3>
-        <p><strong>Group status:</strong> {{ $status }}, month {{ $currentPeriod }} of {{ $group->duration_months }}</p>
+        <p><strong>Group status:</strong> {{ $status }}, {{ $unit }} {{ $currentPeriod }} of {{ $group->duration_months }}</p>
         <p><strong>Payments in this period:</strong> {{ count($payments) }}</p>
         <p><strong>Collected in this period:</strong> Rs. {{ number_format($totalCents / 100, 2) }}</p>
         <p><strong>Late fees in this period:</strong> Rs. {{ number_format($lateCents / 100, 2) }}</p>
@@ -36,7 +40,7 @@
             <tr>
                 <th>Date</th>
                 <th>Member</th>
-                <th>Month</th>
+                <th>{{ $unitLabel }}</th>
                 <th class="num">Amount</th>
                 <th class="num">Late Fee</th>
                 <th>Status</th>
@@ -63,7 +67,7 @@
         <thead>
             <tr>
                 <th>Member</th>
-                <th class="num">Months Paid</th>
+                <th class="num">{{ $unitLabel }}s Paid</th>
                 <th class="num">Behind By</th>
             </tr>
         </thead>
@@ -72,7 +76,7 @@
                 <tr>
                     <td>{{ $s['name'] }}</td>
                     <td class="num">{{ $s['paid_months'] }} / {{ $group->duration_months }}</td>
-                    <td class="num {{ $s['behind'] > 0 ? 'behind' : '' }}">{{ $s['behind'] }} month(s)</td>
+                    <td class="num {{ $s['behind'] > 0 ? 'behind' : '' }}">{{ $s['behind'] }} {{ $unit }}(s)</td>
                 </tr>
             @endforeach
         </tbody>

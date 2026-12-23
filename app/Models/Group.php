@@ -10,8 +10,10 @@ class Group extends Model
         'name',
         'organizer_id',
         'contribution_cents',
+        'frequency',
         'duration_months',
         'start_date',
+        'end_date',
         'status',
         'join_code',
     ];
@@ -26,9 +28,26 @@ class Group extends Model
         return (int) $this->organizer_id === (int) $userId;
     }
 
+    public function isWeekly(): bool
+    {
+        return ($this->frequency ?? 'monthly') === 'weekly';
+    }
+
+    public function periodUnit(): string
+    {
+        return $this->isWeekly() ? 'week' : 'month';
+    }
+
+    public function periodLabel(): string
+    {
+        return $this->isWeekly() ? 'Week' : 'Month';
+    }
+
     public function members()
     {
-        return $this->belongsToMany(User::class)->withPivot('role')->withTimestamps();
+        return $this->belongsToMany(User::class)
+            ->withPivot(['role', 'participation_status'])
+            ->withTimestamps();
     }
 
     public function agreement()

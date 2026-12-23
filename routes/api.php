@@ -39,6 +39,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups', [GroupController::class, 'store']);
     Route::post('/v1/groups/join', [GroupController::class, 'join'])->middleware('throttle:20,1');
     Route::get('/v1/groups/{id}', [GroupController::class, 'show']);
+    Route::put('/v1/groups/{id}', [GroupController::class, 'update']);
+    Route::post('/v1/groups/{id}/members', [GroupController::class, 'addMember']);
+    Route::patch('/v1/groups/{id}/members/{userId}', [GroupController::class, 'updateMemberStatus']);
     Route::delete('/v1/groups/{id}/members/{userId}', [GroupController::class, 'removeMember']);
 
     // Contribution / Ledger Routes

@@ -22,11 +22,16 @@
         <strong>Join Code:</strong> {{ $group->join_code }}
     </div>
 
+    @php
+        $unit = $group->periodUnit();
+        $unitPlural = $unit . 's';
+        $freqTitle = $group->isWeekly() ? 'Weekly' : 'Monthly';
+    @endphp
     <div class="box">
         <h3>Financial Summary</h3>
-        <p><strong>Monthly Contribution:</strong> Rs. {{ number_format($group->contribution_cents / 100, 2) }}</p>
-        <p><strong>Duration:</strong> {{ $group->duration_months }} months ({{ $settlement['term_start'] }} to {{ $settlement['term_end'] }})</p>
-        <p><strong>Status:</strong> {{ ucfirst($settlement['status']) }}, month {{ $settlement['current_period'] }} of {{ $group->duration_months }}</p>
+        <p><strong>{{ $freqTitle }} Contribution:</strong> Rs. {{ number_format($group->contribution_cents / 100, 2) }}</p>
+        <p><strong>Duration:</strong> {{ $group->duration_months }} {{ $unitPlural }} ({{ $settlement['term_start'] }} to {{ $settlement['term_end'] }})</p>
+        <p><strong>Status:</strong> {{ ucfirst($settlement['status']) }}, {{ $unit }} {{ $settlement['current_period'] }} of {{ $group->duration_months }}</p>
         <p><strong>Total Collected So Far:</strong> Rs. {{ number_format($totalCollected, 2) }}</p>
         <p><strong>Penalty Rule:</strong> {{ $settlement['penalty_percent'] }}% &mdash; {{ $policyLabel }}</p>
     </div>
@@ -35,7 +40,7 @@
         <h3>Group Members</h3>
         <ul>
             @foreach($group->members as $member)
-                <li>{{ $member->name }} ({{ $member->pivot->role }})</li>
+                <li>{{ $member->name }} ({{ $member->pivot->role }}, {{ $member->pivot->participation_status ?? 'active' }})</li>
             @endforeach
         </ul>
     </div>

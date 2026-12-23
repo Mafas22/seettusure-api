@@ -25,6 +25,21 @@ class ContributionController extends Controller
         $user = $request->user();
         $group = $user->groups()->findOrFail($groupId);
         $calculator = app(SeettuCalculator::class);
+        $periodLabel = $group->periodLabel();
+        $unitPlural = $group->periodUnit() . 's';
+
+        if (($group->status ?? 'active') !== 'active') {
+            return response()->json([
+                'message' => "This Seettu group is currently {$group->status} and is not accepting new contributions.",
+            ], 422);
+        }
+
+        $pStatus = $group->pivot->participation_status ?? 'active';
+        if ($pStatus !== 'active') {
+            return response()->json([
+                'message' => "Your participation status in this group is '{$pStatus}', so new contributions cannot be recorded.",
+            ], 403);
+        }
 
         // 1. The signing time must be recent
         try {
@@ -42,14 +57,14 @@ class ContributionController extends Controller
             ->count() + 1;
 
         if ($periodNumber > $group->duration_months) {
-            return response()->json(['message' => 'All months of this Seettu are already paid.'], 422);
+            return response()->json(['message' => "All {$unitPlural} of this Seettu are already paid."], 422);
         }
 
-        // 2b. Rule A: a month can only be paid once it is due
+        // 2b. Rule A: a period can only be paid once it is due
         $dueDate = $calculator->dueDate($group, $periodNumber);
         if ($dueDate->gt(now()->endOfDay())) {
             return response()->json([
-                'message' => 'Month ' . $periodNumber . ' is not due yet. It opens on ' . $dueDate->format('Y-m-d') . '.',
+                'message' => $periodLabel . ' ' . $periodNumber . ' is not due yet. It opens on ' . $dueDate->format('Y-m-d') . '.',
             ], 422);
         }
 
@@ -150,14 +165,14 @@ class ContributionController extends Controller
         $user->appNotifications()->create([
             'group_id' => $group->id,
             'title' => 'Contribution Recorded',
-            'message' => 'You successfully recorded a contribution of Rs. ' . number_format($amountCents / 100, 2) . ' for Month ' . $result['period_number'] . '.'
+            'message' => 'You successfully recorded a contribution of Rs. ' . number_format($amountCents / 100, 2) . ' for ' . $periodLabel . ' ' . $result['period_number'] . '.'
         ]);
 
         if ($result['late_fee_cents'] > 0) {
             $user->appNotifications()->create([
                 'group_id' => $group->id,
                 'title' => 'Late Fee Applied',
-                'message' => 'A late fee of Rs. ' . number_format($result['late_fee_cents'] / 100, 2) . ' was applied to your Month ' . $result['period_number'] . ' contribution.'
+                'message' => 'A late fee of Rs. ' . number_format($result['late_fee_cents'] / 100, 2) . ' was applied to your ' . $periodLabel . ' ' . $result['period_number'] . ' contribution.'
             ]);
         }
 
@@ -168,7 +183,7 @@ class ContributionController extends Controller
                     'token' => $user->fcm_token,
                     'notification' => [
                         'title' => 'SeettuSure Payment Successful',
-                        'body' => 'Month ' . $result['period_number'] . ' contribution of Rs. ' . number_format($amountCents / 100, 2) . ' was verified.',
+                        'body' => $periodLabel . ' ' . $result['period_number'] . ' contribution of Rs. ' . number_format($amountCents / 100, 2) . ' was verified.',
                     ],
                     'data' => [
                         'period_number' => (string) $result['period_number'],

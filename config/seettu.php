@@ -7,9 +7,10 @@ return [
     // pct_unpaid | pct_total | flat_one_month
     'default_policy' => 'pct_unpaid',
 
-    // Late fee: percentage of the monthly amount, charged after the grace period
+    // Late fee: percentage of the period amount, charged after the grace period
     'late_fee_percent' => 2,
     'grace_days' => 5,
+    'weekly_grace_days' => 2,
 
     // true  = a walk-out member gets back paid money minus the penalty at term end
     // false = the group keeps everything they paid

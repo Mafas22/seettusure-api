@@ -10,15 +10,15 @@ class SeettuCalculator
     public const POLICIES = [
         'pct_unpaid' => [
             'label' => 'Percentage of unpaid amount',
-            'description' => 'Penalty = penalty % of the months not paid.',
+            'description' => 'Penalty = penalty % of the periods not paid.',
         ],
         'pct_total' => [
             'label' => 'Percentage of total Seettu',
             'description' => 'Penalty = penalty % of the full agreed total.',
         ],
         'flat_one_month' => [
-            'label' => 'Flat: one month contribution',
-            'description' => 'Penalty = one monthly contribution.',
+            'label' => 'Flat: one period contribution',
+            'description' => 'Penalty = one period (weekly/monthly) contribution.',
         ],
     ];
 
@@ -35,12 +35,26 @@ class SeettuCalculator
 
     public function dueDate(Group $group, int $period): Carbon
     {
-        return $this->startDate($group)->addMonthsNoOverflow(max(0, $period - 1));
+        $offset = max(0, $period - 1);
+        if ($group->isWeekly()) {
+            return $this->startDate($group)->addWeeks($offset);
+        }
+        return $this->startDate($group)->addMonthsNoOverflow($offset);
+    }
+
+    public function computeEndDate(Carbon $start, int $periods, string $frequency): Carbon
+    {
+        return $frequency === 'weekly'
+            ? $start->copy()->addWeeks($periods)
+            : $start->copy()->addMonthsNoOverflow($periods);
     }
 
     public function lateFee(Group $group, int $amountCents, Carbon $dueDate, Carbon $paidAt): int
     {
-        $deadline = $dueDate->copy()->addDays((int) config('seettu.grace_days', 5))->endOfDay();
+        $graceDays = $group->isWeekly()
+            ? (int) config('seettu.weekly_grace_days', 2)
+            : (int) config('seettu.grace_days', 5);
+        $deadline = $dueDate->copy()->addDays($graceDays)->endOfDay();
         if ($paidAt->lte($deadline)) {
             return 0;
         }
@@ -51,14 +65,22 @@ class SeettuCalculator
     {
         $now = $now ?? now();
         $start = $this->startDate($group);
-        $end = $start->copy()->addMonthsNoOverflow((int) $group->duration_months);
-        $elapsed = max(0, (int) floor($start->diffInMonths($now)));
+        $computedEnd = $this->computeEndDate($start, (int) $group->duration_months, $group->frequency ?? 'monthly');
+        $end = $group->end_date ? Carbon::parse($group->end_date)->startOfDay() : $computedEnd;
+
+        if ($now->lt($start)) {
+            $elapsed = 0;
+        } elseif ($group->isWeekly()) {
+            $elapsed = max(0, (int) floor($start->diffInWeeks($now)));
+        } else {
+            $elapsed = max(0, (int) floor($start->diffInMonths($now)));
+        }
 
         return [
             'start' => $start->toDateString(),
             'end' => $end->toDateString(),
             'current_period' => min((int) $group->duration_months, $elapsed + 1),
-            'ended' => $now->gte($end),
+            'ended' => $now->gte($end) || $group->status === 'completed',
         ];
     }
 
@@ -140,6 +162,7 @@ class SeettuCalculator
                 'user_id' => $member->id,
                 'name' => $member->name,
                 'role' => $member->pivot->role ?? 'member',
+                'participation_status' => $member->pivot->participation_status ?? 'active',
                 'expected_cents' => $f['expected'],
                 'paid_cents' => $f['paid'],
                 'late_fees_cents' => $f['late'],
@@ -151,9 +174,11 @@ class SeettuCalculator
 
         return [
             'group_name' => $group->name,
+            'frequency' => $group->frequency ?? 'monthly',
+            'period_unit' => $group->periodUnit(),
             'duration_months' => (int) $group->duration_months,
             'monthly_cents' => (int) $group->contribution_cents,
-            'status' => $time['ended'] ? 'ended' : 'active',
+            'status' => $time['ended'] ? 'ended' : ($group->status ?? 'active'),
             'current_period' => $time['current_period'],
             'term_start' => $time['start'],
             'term_end' => $time['end'],
@@ -238,9 +263,13 @@ class SeettuCalculator
                 : 0;
         }
 
+        $unitPlural = $group->periodUnit() . 's';
+
         return [
             'group_name' => $group->name,
-            'scenario' => $scenario === 'miss_last_two' ? 'Missing the last 2 months' : 'Walking out halfway',
+            'frequency' => $group->frequency ?? 'monthly',
+            'period_unit' => $group->periodUnit(),
+            'scenario' => $scenario === 'miss_last_two' ? "Missing the last 2 {$unitPlural}" : 'Walking out halfway',
             'policy' => $primary,
             'penalty_percent' => $pct,
             'walkout_refund' => (bool) config('seettu.walkout_refund', true),
