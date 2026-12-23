@@ -22,6 +22,7 @@ class AuthController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
             'phone' => self::PHONE_RULE,
+            'account_type' => 'nullable|string|in:member,organizer',
             'password' => 'required|string|min:8',
         ]);
 
@@ -29,12 +30,17 @@ class AuthController extends Controller
             'name' => $request->name,
             'email' => $request->email,
             'phone' => $request->phone,
+            'account_type' => $request->input('account_type', 'member'),
             'password' => Hash::make($request->password),
         ]);
 
         $token = $user->createToken('auth_token')->plainTextToken;
 
-        return response()->json(['access_token' => $token, 'token_type' => 'Bearer']);
+        return response()->json([
+            'access_token' => $token,
+            'token_type' => 'Bearer',
+            'user' => $user,
+        ]);
     }
 
     public function login(Request $request)
@@ -54,7 +60,11 @@ class AuthController extends Controller
 
         $token = $user->createToken('auth_token')->plainTextToken;
 
-        return response()->json(['access_token' => $token, 'token_type' => 'Bearer']);
+        return response()->json([
+            'access_token' => $token,
+            'token_type' => 'Bearer',
+            'user' => $user,
+        ]);
     }
 
     public function logout(Request $request)
@@ -73,10 +83,27 @@ class AuthController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:255',
             'phone' => self::PHONE_RULE,
+            'account_type' => 'nullable|string|in:member,organizer',
         ]);
 
         $user = $request->user();
-        $user->forceFill(['name' => $data['name'], 'phone' => $data['phone'] ?? null])->save();
+        $nextType = $data['account_type'] ?? ($user->account_type ?? 'member');
+
+        // Prevent downgrading to member if the user already organises an active group
+        if ($nextType === 'member' && $user->isOrganizerAccount()) {
+            $organisesGroup = DB::table('groups')->where('organizer_id', $user->id)->exists();
+            if ($organisesGroup) {
+                return response()->json([
+                    'message' => 'You already organise a Seettu group, so your account must remain an Organiser account.',
+                ], 422);
+            }
+        }
+
+        $user->forceFill([
+            'name' => $data['name'],
+            'phone' => $data['phone'] ?? null,
+            'account_type' => $nextType,
+        ])->save();
 
         return response()->json($user->fresh());
     }

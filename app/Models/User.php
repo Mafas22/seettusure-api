@@ -15,6 +15,7 @@ class User extends Authenticatable
         'name',
         'email',
         'phone',
+        'account_type',
         'password',
         'fcm_token',
     ];
@@ -31,6 +32,11 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
         ];
+    }
+
+    public function isOrganizerAccount(): bool
+    {
+        return ($this->account_type ?? 'member') === 'organizer';
     }
 
     public function groups()

@@ -11,6 +11,7 @@ class Group extends Model
         'organizer_id',
         'contribution_cents',
         'duration_months',
+        'start_date',
         'status',
         'join_code',
     ];

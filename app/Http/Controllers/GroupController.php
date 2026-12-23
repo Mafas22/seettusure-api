@@ -18,10 +18,17 @@ class GroupController extends Controller
 
     public function store(Request $request)
     {
+        if (! $request->user()->isOrganizerAccount()) {
+            return response()->json([
+                'message' => 'Only Organiser accounts can create a Seettu group. Switch your account role to Organiser in My Profile first.',
+            ], 403);
+        }
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'monthly_amount' => 'required|numeric|min:1',
-            'duration_months' => 'required|integer|min:1',
+            'duration_months' => 'required|integer|min:2|max:60',
+            'start_date' => 'nullable|date|after_or_equal:today',
         ]);
 
         $group = DB::transaction(function () use ($request, $validated) {
@@ -30,6 +37,7 @@ class GroupController extends Controller
                 'name' => $validated['name'],
                 'contribution_cents' => (int) round($validated['monthly_amount'] * 100),
                 'duration_months' => $validated['duration_months'],
+                'start_date' => $validated['start_date'] ?? now()->toDateString(),
                 'join_code' => strtoupper(Str::random(6)),
             ]);
 
@@ -69,6 +77,28 @@ class GroupController extends Controller
         return response()->json(['message' => 'Successfully joined the group!', 'group' => $group], 200);
     }
 
+    public function removeMember(Request $request, $id, $userId)
+    {
+        $group = $request->user()->groups()->findOrFail($id);
+
+        if (! $group->isOrganizedBy($request->user()->id)) {
+            return response()->json(['message' => 'Only the organiser can remove members.'], 403);
+        }
+        if ((int) $userId === (int) $group->organizer_id) {
+            return response()->json(['message' => 'The organiser cannot be removed.'], 422);
+        }
+        if (! $group->members()->where('user_id', $userId)->exists()) {
+            return response()->json(['message' => 'That person is not a member.'], 404);
+        }
+        if ($group->contributions()->where('user_id', $userId)->exists()) {
+            return response()->json(['message' => 'This member already has recorded payments, so they cannot be removed. Use the exit process instead.'], 422);
+        }
+
+        $group->members()->detach($userId);
+
+        return response()->json(['message' => 'Member removed.']);
+    }
+
     public function show(Request $request, $id, SeettuCalculator $calculator)
     {
         $userId = $request->user()->id;
@@ -98,6 +128,7 @@ class GroupController extends Controller
         }
 
         $groupData = $group->toArray();
+        $groupData['is_organizer'] = $group->isOrganizedBy($userId);
         $groupData['summary'] = [
             'total_collected_cents' => $totalCollectedCents,
             'current_period' => $currentPeriod,

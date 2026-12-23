@@ -26,6 +26,10 @@ class SeettuCalculator
 
     public function startDate(Group $group): Carbon
     {
+        if ($group->start_date) {
+            return Carbon::parse($group->start_date)->startOfDay();
+        }
+
         return $group->created_at->copy()->startOfDay();
     }
 
