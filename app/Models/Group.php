@@ -28,6 +28,11 @@ class Group extends Model
         return (int) $this->organizer_id === (int) $userId;
     }
 
+    public function isDaily(): bool
+    {
+        return ($this->frequency ?? 'monthly') === 'daily';
+    }
+
     public function isWeekly(): bool
     {
         return ($this->frequency ?? 'monthly') === 'weekly';
@@ -35,12 +40,20 @@ class Group extends Model
 
     public function periodUnit(): string
     {
-        return $this->isWeekly() ? 'week' : 'month';
+        return match ($this->frequency ?? 'monthly') {
+            'daily' => 'day',
+            'weekly' => 'week',
+            default => 'month',
+        };
     }
 
     public function periodLabel(): string
     {
-        return $this->isWeekly() ? 'Week' : 'Month';
+        return match ($this->frequency ?? 'monthly') {
+            'daily' => 'Day',
+            'weekly' => 'Week',
+            default => 'Month',
+        };
     }
 
     public function members()

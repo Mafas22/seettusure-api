@@ -79,8 +79,8 @@ class AgreementController extends Controller
 
             // Schedule rules (editable only before first contribution)
             'contribution_amount' => 'nullable|numeric|min:1',
-            'frequency' => 'nullable|string|in:monthly,weekly',
-            'duration_periods' => 'nullable|integer|min:2|max:104',
+            'frequency' => 'nullable|string|in:monthly,weekly,daily',
+            'duration_periods' => 'nullable|integer|min:2|max:365',
             'start_date' => 'nullable|date',
             'end_date' => 'nullable|date',
             'due_day_note' => 'nullable|string|max:300',
@@ -130,6 +130,9 @@ class AgreementController extends Controller
         if ($reqFreq === 'monthly' && $reqDur > 60) {
             return response()->json(['message' => 'Monthly groups can run up to 60 months.'], 422);
         }
+        if ($reqFreq === 'weekly' && $reqDur > 104) {
+            return response()->json(['message' => 'Weekly groups can run up to 104 weeks.'], 422);
+        }
 
         $startCarbon = Carbon::parse($reqStart)->startOfDay();
         $endCarbon = ! empty($data['end_date'])
@@ -152,9 +155,11 @@ class AgreementController extends Controller
             'duration_periods' => $reqDur,
             'start_date' => $startCarbon->toDateString(),
             'end_date' => $endCarbon->toDateString(),
-            'due_day_note' => $data['due_day_note'] ?? ($reqFreq === 'weekly'
-                ? 'Due every 7 days starting from the group start date.'
-                : 'Due monthly on the start-date anniversary.'),
+            'due_day_note' => $data['due_day_note'] ?? match ($reqFreq) {
+                'daily' => 'Due every day starting from the group start date.',
+                'weekly' => 'Due every 7 days starting from the group start date.',
+                default => 'Due monthly on the start-date anniversary.',
+            },
         ];
 
         $payoutRules = [

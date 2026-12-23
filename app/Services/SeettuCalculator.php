@@ -18,7 +18,7 @@ class SeettuCalculator
         ],
         'flat_one_month' => [
             'label' => 'Flat: one period contribution',
-            'description' => 'Penalty = one period (weekly/monthly) contribution.',
+            'description' => 'Penalty = one period (daily/weekly/monthly) contribution.',
         ],
     ];
 
@@ -36,6 +36,9 @@ class SeettuCalculator
     public function dueDate(Group $group, int $period): Carbon
     {
         $offset = max(0, $period - 1);
+        if ($group->isDaily()) {
+            return $this->startDate($group)->addDays($offset);
+        }
         if ($group->isWeekly()) {
             return $this->startDate($group)->addWeeks($offset);
         }
@@ -44,17 +47,21 @@ class SeettuCalculator
 
     public function computeEndDate(Carbon $start, int $periods, string $frequency): Carbon
     {
-        return $frequency === 'weekly'
-            ? $start->copy()->addWeeks($periods)
-            : $start->copy()->addMonthsNoOverflow($periods);
+        return match ($frequency) {
+            'daily' => $start->copy()->addDays($periods),
+            'weekly' => $start->copy()->addWeeks($periods),
+            default => $start->copy()->addMonthsNoOverflow($periods),
+        };
     }
 
     public function graceDays(Group $group): int
     {
         $group->loadMissing('agreement');
-        $default = $group->isWeekly()
-            ? (int) config('seettu.weekly_grace_days', 2)
-            : (int) config('seettu.grace_days', 5);
+        $default = match ($group->frequency ?? 'monthly') {
+            'daily' => (int) config('seettu.daily_grace_days', 1),
+            'weekly' => (int) config('seettu.weekly_grace_days', 2),
+            default => (int) config('seettu.grace_days', 5),
+        };
         return (int) data_get($group->agreement, 'late_fee_rules.grace_days', $default);
     }
 
@@ -82,6 +89,8 @@ class SeettuCalculator
 
         if ($now->lt($start)) {
             $elapsed = 0;
+        } elseif ($group->isDaily()) {
+            $elapsed = max(0, (int) floor($start->diffInDays($now)));
         } elseif ($group->isWeekly()) {
             $elapsed = max(0, (int) floor($start->diffInWeeks($now)));
         } else {

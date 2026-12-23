@@ -61,7 +61,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // PDF Report Routes
     Route::get('/v1/groups/{id}/report', [ReportController::class, 'generatePdf']);
     Route::get('/v1/groups/{id}/report/{type}', [ReportController::class, 'periodic'])
-        ->where('type', 'weekly|monthly');
+        ->where('type', 'daily|weekly|monthly');
 
     // AI Chatbot Route
     Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);

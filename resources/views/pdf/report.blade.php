@@ -25,7 +25,11 @@
     @php
         $unit = $group->periodUnit();
         $unitPlural = $unit . 's';
-        $freqTitle = $group->isWeekly() ? 'Weekly' : 'Monthly';
+        $freqTitle = match ($group->frequency ?? 'monthly') {
+            'daily' => 'Daily',
+            'weekly' => 'Weekly',
+            default => 'Monthly',
+        };
     @endphp
     <div class="box">
         <h3>Financial Summary</h3>

@@ -32,8 +32,8 @@ class GroupController extends Controller
             'name' => 'required|string|max:255',
             'monthly_amount' => 'required_without:contribution_amount|nullable|numeric|min:1',
             'contribution_amount' => 'required_without:monthly_amount|nullable|numeric|min:1',
-            'frequency' => 'nullable|string|in:monthly,weekly',
-            'duration_months' => 'required|integer|min:2|max:104',
+            'frequency' => 'nullable|string|in:monthly,weekly,daily',
+            'duration_months' => 'required|integer|min:2|max:365',
             'start_date' => 'nullable|date|after_or_equal:today',
             'end_date' => 'nullable|date|after:start_date',
         ]);
@@ -42,6 +42,9 @@ class GroupController extends Controller
         $duration = (int) $validated['duration_months'];
         if ($frequency === 'monthly' && $duration > 60) {
             return response()->json(['message' => 'Monthly groups can run up to 60 months.'], 422);
+        }
+        if ($frequency === 'weekly' && $duration > 104) {
+            return response()->json(['message' => 'Weekly groups can run up to 104 weeks.'], 422);
         }
 
         $amount = (float) ($validated['contribution_amount'] ?? $validated['monthly_amount']);
@@ -66,16 +69,23 @@ class GroupController extends Controller
                 'join_code' => $this->uniqueJoinCode(),
             ]);
 
-            $isWeekly = $frequency === 'weekly';
+            $dueDayNote = match ($frequency) {
+                'daily' => 'Due every day starting from the group start date.',
+                'weekly' => 'Due every 7 days starting from the group start date.',
+                default => 'Due monthly on the start-date anniversary.',
+            };
+            $defaultGrace = match ($frequency) {
+                'daily' => 1,
+                'weekly' => 2,
+                default => 5,
+            };
             $scheduleRules = [
                 'contribution_cents' => $amountCents,
                 'frequency' => $frequency,
                 'duration_periods' => $duration,
                 'start_date' => $startCarbon->toDateString(),
                 'end_date' => $endCarbon->toDateString(),
-                'due_day_note' => $isWeekly
-                    ? 'Due every 7 days starting from the group start date.'
-                    : 'Due monthly on the start-date anniversary.',
+                'due_day_note' => $dueDayNote,
             ];
             $payoutRules = [
                 'payout_type' => 'end_of_term',
@@ -84,7 +94,7 @@ class GroupController extends Controller
                 'conditions_note' => 'No early payouts. Every member receives final settlement at the end of the agreement term.',
             ];
             $lateFeeRules = [
-                'grace_days' => $isWeekly ? 2 : 5,
+                'grace_days' => $defaultGrace,
                 'late_fee_percent' => 2.0,
             ];
             $penaltyRules = [
@@ -159,8 +169,8 @@ class GroupController extends Controller
             'regenerate_join_code' => 'sometimes|boolean',
             'contribution_amount' => 'sometimes|numeric|min:1',
             'monthly_amount' => 'sometimes|numeric|min:1',
-            'frequency' => 'sometimes|string|in:monthly,weekly',
-            'duration_months' => 'sometimes|integer|min:2|max:104',
+            'frequency' => 'sometimes|string|in:monthly,weekly,daily',
+            'duration_months' => 'sometimes|integer|min:2|max:365',
             'start_date' => 'sometimes|date',
             'end_date' => 'sometimes|nullable|date',
         ]);
@@ -190,6 +200,9 @@ class GroupController extends Controller
 
         if ($newFrequency === 'monthly' && $newDuration > 60) {
             return response()->json(['message' => 'Monthly groups can run up to 60 months.'], 422);
+        }
+        if ($newFrequency === 'weekly' && $newDuration > 104) {
+            return response()->json(['message' => 'Weekly groups can run up to 104 weeks.'], 422);
         }
 
         $updates = [];

@@ -37,8 +37,16 @@ class ReportController extends Controller
             ->findOrFail($id);
 
         $now = now();
-        $from = $type === 'weekly' ? $now->copy()->startOfWeek() : $now->copy()->startOfMonth();
-        $title = $type === 'weekly' ? 'Weekly Report' : 'Monthly Report';
+        $from = match ($type) {
+            'daily' => $now->copy()->startOfDay(),
+            'weekly' => $now->copy()->startOfWeek(),
+            default => $now->copy()->startOfMonth(),
+        };
+        $title = match ($type) {
+            'daily' => 'Daily Report',
+            'weekly' => 'Weekly Report',
+            default => 'Monthly Report',
+        };
 
         $names = $group->members->pluck('name', 'id');
 
