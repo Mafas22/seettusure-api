@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Agreement;
+use App\Models\AgreementAcceptance;
 use App\Models\Group;
 use App\Models\User;
 use App\Services\SeettuCalculator;
@@ -51,10 +53,11 @@ class GroupController extends Controller
             : $calculator->computeEndDate($startCarbon, $duration, $frequency);
 
         $group = DB::transaction(function () use ($request, $validated, $amount, $frequency, $duration, $startCarbon, $endCarbon) {
+            $amountCents = (int) round($amount * 100);
             $group = Group::create([
                 'organizer_id' => $request->user()->id,
                 'name' => $validated['name'],
-                'contribution_cents' => (int) round($amount * 100),
+                'contribution_cents' => $amountCents,
                 'frequency' => $frequency,
                 'duration_months' => $duration,
                 'start_date' => $startCarbon->toDateString(),
@@ -63,10 +66,72 @@ class GroupController extends Controller
                 'join_code' => $this->uniqueJoinCode(),
             ]);
 
-            $group->agreement()->create([
-                'payout_rules' => ['payout_type' => 'end_of_term'],
-                'penalty_rules' => ['type' => 'percentage', 'amount' => 5],
-                'walkout_rules' => ['refund' => false],
+            $isWeekly = $frequency === 'weekly';
+            $scheduleRules = [
+                'contribution_cents' => $amountCents,
+                'frequency' => $frequency,
+                'duration_periods' => $duration,
+                'start_date' => $startCarbon->toDateString(),
+                'end_date' => $endCarbon->toDateString(),
+                'due_day_note' => $isWeekly
+                    ? 'Due every 7 days starting from the group start date.'
+                    : 'Due monthly on the start-date anniversary.',
+            ];
+            $payoutRules = [
+                'payout_type' => 'end_of_term',
+                'require_all_dues_settled' => true,
+                'payout_release_days' => 3,
+                'conditions_note' => 'No early payouts. Every member receives final settlement at the end of the agreement term.',
+            ];
+            $lateFeeRules = [
+                'grace_days' => $isWeekly ? 2 : 5,
+                'late_fee_percent' => 2.0,
+            ];
+            $penaltyRules = [
+                'policy' => 'pct_unpaid',
+                'amount' => 5.0,
+                'still_paid_at_end' => true,
+            ];
+            $walkoutRules = [
+                'refund' => true,
+                'walkout_penalty_policy' => 'same_as_default',
+                'walkout_penalty_percent' => 5.0,
+                'notice_days' => 14,
+                'payout_timing' => 'end_of_term',
+            ];
+
+            $termsHash = Agreement::computeTermsHash(
+                (int) $group->id,
+                1,
+                $scheduleRules,
+                $payoutRules,
+                $lateFeeRules,
+                $penaltyRules,
+                $walkoutRules
+            );
+
+            $agreement = Agreement::create([
+                'group_id' => $group->id,
+                'version' => 1,
+                'title' => 'Initial Seettu Agreement (v1)',
+                'status' => 'active',
+                'schedule_rules' => $scheduleRules,
+                'payout_rules' => $payoutRules,
+                'late_fee_rules' => $lateFeeRules,
+                'penalty_rules' => $penaltyRules,
+                'walkout_rules' => $walkoutRules,
+                'change_note' => 'Initial agreement created with the group.',
+                'terms_hash' => $termsHash,
+                'created_by' => $request->user()->id,
+                'effective_at' => now(),
+            ]);
+
+            AgreementAcceptance::create([
+                'agreement_id' => $agreement->id,
+                'user_id' => $request->user()->id,
+                'decision' => 'accepted',
+                'comment' => 'Created and approved by organiser.',
+                'decided_at' => now(),
             ]);
 
             $group->members()->attach($request->user()->id, [
@@ -157,6 +222,33 @@ class GroupController extends Controller
 
         if (! empty($updates)) {
             $group->update($updates);
+
+            // Keep active agreement's schedule_rules synced if schedule changed before any contributions
+            if (! $hasContributions && $scheduleChanged) {
+                $activeAg = $group->agreement()->first();
+                if ($activeAg) {
+                    $newSchedule = array_merge($activeAg->schedule_rules ?? [], [
+                        'contribution_cents' => $newAmountCents,
+                        'frequency' => $newFrequency,
+                        'duration_periods' => $newDuration,
+                        'start_date' => $updates['start_date'],
+                        'end_date' => $updates['end_date'],
+                    ]);
+                    $newHash = Agreement::computeTermsHash(
+                        (int) $group->id,
+                        (int) $activeAg->version,
+                        $newSchedule,
+                        $activeAg->payout_rules ?? [],
+                        $activeAg->late_fee_rules ?? [],
+                        $activeAg->penalty_rules ?? [],
+                        $activeAg->walkout_rules ?? []
+                    );
+                    $activeAg->update([
+                        'schedule_rules' => $newSchedule,
+                        'terms_hash' => $newHash,
+                    ]);
+                }
+            }
         }
 
         return response()->json([
@@ -302,7 +394,7 @@ class GroupController extends Controller
         $userId = $request->user()->id;
 
         $group = $request->user()->groups()
-            ->with(['agreement', 'members:id,name,phone', 'contributions', 'ledgerEntries'])
+            ->with(['agreement.acceptances', 'agreements.acceptances', 'members:id,name,phone', 'contributions', 'ledgerEntries'])
             ->findOrFail($id);
 
         $time = $calculator->timeState($group);
@@ -347,6 +439,15 @@ class GroupController extends Controller
 
         $effectiveStatus = $time['ended'] ? 'completed' : ($group->status ?? 'active');
 
+        $activeAg = $group->agreement;
+        $pendingAg = $group->agreements->firstWhere('status', 'pending_approval');
+        $acceptedActive = $activeAg
+            ? $activeAg->acceptances->contains(fn ($a) => (int) $a->user_id === (int) $userId && $a->decision === 'accepted')
+            : true;
+        $respondedPending = $pendingAg
+            ? $pendingAg->acceptances->contains(fn ($a) => (int) $a->user_id === (int) $userId)
+            : true;
+
         $groupData['summary'] = [
             'total_collected_cents' => $totalCollectedCents,
             'frequency' => $group->frequency ?? 'monthly',
@@ -367,6 +468,10 @@ class GroupController extends Controller
             'term_start' => $time['start'],
             'term_end' => $time['end'],
             'status' => $effectiveStatus,
+            'active_agreement_version' => $activeAg ? (int) $activeAg->version : 1,
+            'accepted_active_agreement' => $acceptedActive,
+            'pending_agreement_version' => $pendingAg ? (int) $pendingAg->version : null,
+            'needs_pending_vote' => $pendingAg !== null && ! $respondedPending && $myParticipationStatus === 'active',
         ];
 
         return response()->json($groupData);

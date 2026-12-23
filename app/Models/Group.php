@@ -52,7 +52,14 @@ class Group extends Model
 
     public function agreement()
     {
-        return $this->hasOne(Agreement::class);
+        return $this->hasOne(Agreement::class)
+            ->where('status', 'active')
+            ->orderByDesc('version');
+    }
+
+    public function agreements()
+    {
+        return $this->hasMany(Agreement::class)->orderByDesc('version');
     }
 
     public function contributions()

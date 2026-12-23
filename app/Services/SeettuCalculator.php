@@ -49,16 +49,28 @@ class SeettuCalculator
             : $start->copy()->addMonthsNoOverflow($periods);
     }
 
-    public function lateFee(Group $group, int $amountCents, Carbon $dueDate, Carbon $paidAt): int
+    public function graceDays(Group $group): int
     {
-        $graceDays = $group->isWeekly()
+        $group->loadMissing('agreement');
+        $default = $group->isWeekly()
             ? (int) config('seettu.weekly_grace_days', 2)
             : (int) config('seettu.grace_days', 5);
-        $deadline = $dueDate->copy()->addDays($graceDays)->endOfDay();
+        return (int) data_get($group->agreement, 'late_fee_rules.grace_days', $default);
+    }
+
+    public function lateFeePercent(Group $group): float
+    {
+        $group->loadMissing('agreement');
+        return (float) data_get($group->agreement, 'late_fee_rules.late_fee_percent', config('seettu.late_fee_percent', 2));
+    }
+
+    public function lateFee(Group $group, int $amountCents, Carbon $dueDate, Carbon $paidAt): int
+    {
+        $deadline = $dueDate->copy()->addDays($this->graceDays($group))->endOfDay();
         if ($paidAt->lte($deadline)) {
             return 0;
         }
-        return (int) round($amountCents * ((float) config('seettu.late_fee_percent', 2)) / 100);
+        return (int) round($amountCents * ($this->lateFeePercent($group)) / 100);
     }
 
     public function timeState(Group $group, ?Carbon $now = null): array
@@ -95,6 +107,28 @@ class SeettuCalculator
     {
         $policy = data_get($group->agreement, 'penalty_rules.policy', config('seettu.default_policy', 'pct_unpaid'));
         return array_key_exists($policy, self::POLICIES) ? $policy : 'pct_unpaid';
+    }
+
+    public function walkoutRefund(Group $group): bool
+    {
+        $group->loadMissing('agreement');
+        return (bool) data_get($group->agreement, 'walkout_rules.refund', config('seettu.walkout_refund', true));
+    }
+
+    public function walkoutPenaltyPercent(Group $group): float
+    {
+        $group->loadMissing('agreement');
+        return (float) data_get($group->agreement, 'walkout_rules.walkout_penalty_percent', $this->penaltyPercent($group));
+    }
+
+    public function walkoutPolicy(Group $group): string
+    {
+        $group->loadMissing('agreement');
+        $wPolicy = data_get($group->agreement, 'walkout_rules.walkout_penalty_policy', 'same_as_default');
+        if ($wPolicy && $wPolicy !== 'same_as_default' && array_key_exists($wPolicy, self::POLICIES)) {
+            return $wPolicy;
+        }
+        return $this->primaryPolicy($group);
     }
 
     // ---------- core maths ----------
@@ -182,6 +216,10 @@ class SeettuCalculator
             'current_period' => $time['current_period'],
             'term_start' => $time['start'],
             'term_end' => $time['end'],
+            'agreement_version' => (int) ($group->agreement?->version ?? 1),
+            'grace_days' => $this->graceDays($group),
+            'late_fee_percent' => $this->lateFeePercent($group),
+            'walkout_refund' => $this->walkoutRefund($group),
             'penalty_percent' => $pct,
             'penalty_policy' => $policy,
             'settlements' => $rows,
@@ -194,9 +232,11 @@ class SeettuCalculator
     {
         $group->loadMissing(['members', 'contributions', 'agreement']);
 
-        $primary = ($policy && array_key_exists($policy, self::POLICIES)) ? $policy : $this->primaryPolicy($group);
-        $pct = $this->penaltyPercent($group);
-        $refund = $scenario === 'walk_out' ? (bool) config('seettu.walkout_refund', true) : true;
+        $isWalkOut = $scenario === 'walk_out';
+        $defaultPolicy = $isWalkOut ? $this->walkoutPolicy($group) : $this->primaryPolicy($group);
+        $primary = ($policy && array_key_exists($policy, self::POLICIES)) ? $policy : $defaultPolicy;
+        $pct = $isWalkOut ? $this->walkoutPenaltyPercent($group) : $this->penaltyPercent($group);
+        $refund = $isWalkOut ? $this->walkoutRefund($group) : true;
 
         $current = [];
         $simulated = [];
@@ -272,7 +312,7 @@ class SeettuCalculator
             'scenario' => $scenario === 'miss_last_two' ? "Missing the last 2 {$unitPlural}" : 'Walking out halfway',
             'policy' => $primary,
             'penalty_percent' => $pct,
-            'walkout_refund' => (bool) config('seettu.walkout_refund', true),
+            'walkout_refund' => $this->walkoutRefund($group),
             'current_state' => $current,
             'simulated_state' => $simulated,
             'policy_comparison' => array_values($comparison),

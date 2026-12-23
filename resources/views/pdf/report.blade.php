@@ -33,7 +33,8 @@
         <p><strong>Duration:</strong> {{ $group->duration_months }} {{ $unitPlural }} ({{ $settlement['term_start'] }} to {{ $settlement['term_end'] }})</p>
         <p><strong>Status:</strong> {{ ucfirst($settlement['status']) }}, {{ $unit }} {{ $settlement['current_period'] }} of {{ $group->duration_months }}</p>
         <p><strong>Total Collected So Far:</strong> Rs. {{ number_format($totalCollected, 2) }}</p>
-        <p><strong>Penalty Rule:</strong> {{ $settlement['penalty_percent'] }}% &mdash; {{ $policyLabel }}</p>
+        <p><strong>Digital Agreement:</strong> Version {{ $settlement['agreement_version'] ?? 1 }} &mdash; Late Fee: {{ $settlement['late_fee_percent'] ?? 2 }}% after {{ $settlement['grace_days'] ?? 5 }} grace day(s)</p>
+        <p><strong>Penalty Rule:</strong> {{ $settlement['penalty_percent'] }}% &mdash; {{ $policyLabel }} (Walk-out refund: {{ ($settlement['walkout_refund'] ?? true) ? 'Paid minus penalty at term end' : 'Forfeited to group' }})</p>
     </div>
 
     <div class="box">
