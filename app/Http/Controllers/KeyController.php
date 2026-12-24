@@ -7,6 +7,40 @@ use Illuminate\Support\Facades\DB;
 
 class KeyController extends Controller
 {
+    public function index(Request $request)
+    {
+        $userId = $request->user()->id;
+
+        $keys = DB::table('member_keys')
+            ->where('user_id', $userId)
+            ->orderByDesc('id')
+            ->get();
+
+        $sigCounts = DB::table('ledger_signatures')
+            ->whereIn('member_key_id', $keys->pluck('id'))
+            ->select('member_key_id', DB::raw('COUNT(*) as total'))
+            ->groupBy('member_key_id')
+            ->pluck('total', 'member_key_id');
+
+        $formatted = $keys->map(function ($k) use ($sigCounts) {
+            $fp = strtoupper(substr(hash('sha256', $k->public_key), 0, 16));
+            return [
+                'id' => (int) $k->id,
+                'public_key' => $k->public_key,
+                'fingerprint' => implode(':', str_split($fp, 4)),
+                'status' => $k->status,
+                'signatures_count' => (int) ($sigCounts[$k->id] ?? 0),
+                'created_at' => $k->created_at,
+                'revoked_at' => $k->revoked_at,
+            ];
+        })->values();
+
+        return response()->json([
+            'active_key' => $formatted->firstWhere('status', 'active'),
+            'keys' => $formatted,
+        ]);
+    }
+
     public function store(Request $request)
     {
         $request->validate([
@@ -26,9 +60,10 @@ class KeyController extends Controller
             return response()->json(['message' => 'This key belongs to another account.'], 409);
         }
 
-        $keyId = DB::transaction(function () use ($existing, $userId, $b64) {
-            // Revoke every other active key of this user (history is kept)
-            DB::table('member_keys')
+        $revokedCount = 0;
+        $keyId = DB::transaction(function () use ($existing, $userId, $b64, &$revokedCount) {
+            // Revoke every other active key of this user (history is kept for verifying earlier signatures)
+            $revokedCount = DB::table('member_keys')
                 ->where('user_id', $userId)
                 ->where('status', 'active')
                 ->where('public_key', '!=', $b64)
@@ -51,6 +86,13 @@ class KeyController extends Controller
             ]);
         });
 
-        return response()->json(['key_id' => $keyId, 'public_key' => $b64]);
+        $fp = strtoupper(substr(hash('sha256', $b64), 0, 16));
+
+        return response()->json([
+            'key_id' => $keyId,
+            'public_key' => $b64,
+            'fingerprint' => implode(':', str_split($fp, 4)),
+            'replaced_previous' => $revokedCount > 0,
+        ]);
     }
 }

@@ -33,6 +33,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/profile/password', [AuthController::class, 'changePassword'])->middleware('throttle:10,1');
 
     // Signing key registry
+    Route::get('/v1/keys', [KeyController::class, 'index']);
     Route::post('/v1/keys', [KeyController::class, 'store']);
 
     // Group Routes
@@ -54,6 +55,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/v1/groups/{id}/contributions', [ContributionController::class, 'index']);
     Route::post('/v1/groups/{id}/contributions', [ContributionController::class, 'store']);
     Route::get('/v1/groups/{id}/ledger/verify', [LedgerController::class, 'verify']);
+    Route::get('/v1/groups/{id}/ledger/export', [LedgerController::class, 'export']);
+    Route::post('/v1/groups/{id}/ledger/checkpoints', [LedgerController::class, 'storeCheckpoint']);
+    Route::post('/v1/groups/{id}/ledger/corrections', [LedgerController::class, 'storeCorrection']);
+    Route::post('/v1/groups/{id}/ledger/verifications', [LedgerController::class, 'recordVerification']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);
