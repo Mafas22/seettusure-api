@@ -13,6 +13,13 @@ class SeettuAIService
 
         $calculator = app(SeettuCalculator::class);
         $summary = $calculator->memberSummary($group, $user->id);
+        $matrix = $calculator->contributionMatrix($group);
+        $pool = $matrix['pool_summary'];
+        $myMatrix = collect($matrix['members'])->firstWhere('user_id', (int) $user->id);
+        $overdueMemberLines = collect($matrix['members'])
+            ->filter(fn ($m) => ($m['overdue_count'] ?? 0) > 0)
+            ->map(fn ($m) => "{$m['name']} ({$m['overdue_count']} overdue)")
+            ->join(', ');
         $settlement = $summary['settlement'];
         $me = $summary['me'];
         $missTwo = $summary['miss_last_two'];
@@ -36,13 +43,17 @@ class SeettuAIService
             . "- Duration: {$group->duration_months} {$unitPlural} ({$settlement['term_start']} to {$settlement['term_end']})\n"
             . "- Status: {$settlement['status']}, currently {$unit} {$settlement['current_period']}\n"
             . "- " . ucfirst($unitPlural) . " Remaining: {$periodsLeft}\n"
-            . "- Total Collected by the group: " . $money($totalCollected) . "\n"
+            . "- Total Collected by the group: " . $money($totalCollected) . " ({$pool['pool_progress_percent']}% of pool target)\n"
+            . "- Group Total Remaining Balance: " . $money($pool['remaining_balance_cents']) . "\n"
+            . "- Group Overdue Arrears: " . $money($pool['overdue_arrears_cents']) . " (" . ($overdueMemberLines ?: 'none overdue') . ")\n"
             . "- Members ({$group->members->count()}): {$memberNames}\n"
             . "- Digital Agreement: v{$settlement['agreement_version']} | Late fee: {$settlement['late_fee_percent']}% after {$settlement['grace_days']} grace day(s)\n"
             . "- Penalty rule: {$settlement['penalty_percent']}% ({$policyLabel}) | Walk-out refund: " . ($settlement['walkout_refund'] ? 'Yes (paid minus penalty at term end)' : 'No (forfeited to group)') . "\n\n"
             . "THIS USER'S FIGURES:\n"
-            . "- Paid so far: " . $money($me['paid_cents']) . "\n"
-            . "- Late fees so far: " . $money($me['late_fees_cents']) . "\n"
+            . "- Paid so far: " . $money($me['paid_cents']) . " ({$myMatrix['paid_count']} / {$group->duration_months} {$unitPlural}, {$myMatrix['progress_percent']}%)\n"
+            . "- Remaining unpaid balance: " . $money($myMatrix['remaining_balance_cents'] ?? 0) . "\n"
+            . "- Overdue {$unitPlural} right now: " . ($myMatrix['overdue_count'] ?? 0) . " (" . $money($myMatrix['overdue_cents'] ?? 0) . ")\n"
+            . "- Late fees paid so far: " . $money($me['late_fees_cents']) . "\n"
             . "- Projected payout if they finish all {$unitPlural}: " . $money($me['final_payout_cents']) . "\n"
             . "- If they miss the last 2 {$unitPlural}: penalty " . $money($missTwo['simulated_penalty_cents']) . ", payout " . $money($missTwo['simulated_final_payout_cents']) . "\n"
             . "- If they walk out now: penalty " . $money($walkOut['simulated_penalty_cents']) . ", refund " . $money($walkOut['simulated_final_payout_cents']) . " (released at the end of the term)\n\n"

@@ -344,4 +344,219 @@ class SeettuCalculator
             'walk_out' => $pick($this->simulate($group, 'walk_out')),
         ];
     }
+
+    // ---------- full contribution schedule, overdue & balance tracker ----------
+
+    public function contributionMatrix(Group $group, ?Carbon $now = null): array
+    {
+        $now = $now ?? now();
+        $group->loadMissing(['members', 'contributions.ledgerEntry', 'agreement']);
+
+        $time = $this->timeState($group, $now);
+        $duration = (int) $group->duration_months;
+        $periodCents = (int) $group->contribution_cents;
+        $expectedPerMember = $periodCents * $duration;
+        $graceDays = $this->graceDays($group);
+        $lateFeePct = $this->lateFeePercent($group);
+        $unit = $group->periodUnit();
+        $periodLabel = $group->periodLabel();
+
+        $byUserPeriod = [];
+        foreach ($group->contributions as $c) {
+            $byUserPeriod[(int) $c->user_id][(int) $c->period_number] = $c;
+        }
+
+        $memberSummaries = [];
+        $paymentRecords = [];
+
+        $poolExpectedCents = 0;
+        $poolCollectedCents = 0;
+        $poolLateFeesCollectedCents = 0;
+        $poolRemainingBalanceCents = 0;
+        $poolOverdueCents = 0;
+        $poolDueNowCents = 0;
+        $poolAccruedLateFeesCents = 0;
+        $overdueMembersCount = 0;
+        $totalOverduePeriods = 0;
+
+        foreach ($group->members as $member) {
+            $uid = (int) $member->id;
+            $role = $member->pivot->role ?? 'member';
+            $pStatus = $member->pivot->participation_status ?? 'active';
+
+            $paidCount = 0;
+            $paidOnTimeCount = 0;
+            $paidLateCount = 0;
+            $overdueCount = 0;
+            $dueNowCount = 0;
+            $upcomingCount = 0;
+
+            $paidCents = 0;
+            $paidLateFeesCents = 0;
+            $overdueCents = 0;
+            $dueNowCents = 0;
+            $accruedLateFeesCents = 0;
+
+            $periods = [];
+            for ($p = 1; $p <= $duration; $p++) {
+                $due = $this->dueDate($group, $p);
+                $graceDeadline = $due->copy()->addDays($graceDays)->endOfDay();
+                $c = $byUserPeriod[$uid][$p] ?? null;
+
+                if ($c) {
+                    $isLate = $c->status === 'late' || (int) $c->late_fee_cents > 0;
+                    $state = $isLate ? 'paid_late' : 'paid_on_time';
+                    $paidCount++;
+                    if ($isLate) {
+                        $paidLateCount++;
+                    } else {
+                        $paidOnTimeCount++;
+                    }
+                    $paidCents += (int) $c->amount_cents;
+                    $paidLateFeesCents += (int) $c->late_fee_cents;
+
+                    $periods[] = [
+                        'period_number' => $p,
+                        'state' => $state,
+                        'due_date' => $due->toDateString(),
+                        'grace_deadline' => $graceDeadline->toDateString(),
+                        'amount_cents' => (int) $c->amount_cents,
+                        'late_fee_cents' => (int) $c->late_fee_cents,
+                        'confirmed_at' => $c->confirmed_at
+                            ? Carbon::parse($c->confirmed_at)->format('Y-m-d H:i')
+                            : null,
+                        'ledger_sequence' => $c->ledgerEntry?->sequence,
+                        'record_hash' => $c->ledgerEntry?->record_hash,
+                    ];
+
+                    $paymentRecords[] = [
+                        'contribution_id' => (int) $c->id,
+                        'user_id' => $uid,
+                        'member_name' => $member->name,
+                        'period_number' => $p,
+                        'due_date' => $due->toDateString(),
+                        'amount_cents' => (int) $c->amount_cents,
+                        'late_fee_cents' => (int) $c->late_fee_cents,
+                        'status' => $isLate ? 'late' : 'confirmed',
+                        'confirmed_at' => $c->confirmed_at
+                            ? Carbon::parse($c->confirmed_at)->format('Y-m-d H:i')
+                            : null,
+                        'ledger_sequence' => $c->ledgerEntry?->sequence,
+                        'record_hash' => $c->ledgerEntry?->record_hash,
+                    ];
+                } else {
+                    if ($pStatus !== 'active') {
+                        $state = 'inactive';
+                    } elseif ($now->gt($graceDeadline)) {
+                        $state = 'overdue';
+                        $overdueCount++;
+                        $overdueCents += $periodCents;
+                        $estFee = (int) round($periodCents * $lateFeePct / 100);
+                        $accruedLateFeesCents += $estFee;
+                    } elseif ($now->gte($due->copy()->startOfDay())) {
+                        $state = 'due_now';
+                        $dueNowCount++;
+                        $dueNowCents += $periodCents;
+                    } else {
+                        $state = 'upcoming';
+                        $upcomingCount++;
+                    }
+
+                    $periods[] = [
+                        'period_number' => $p,
+                        'state' => $state,
+                        'due_date' => $due->toDateString(),
+                        'grace_deadline' => $graceDeadline->toDateString(),
+                        'amount_cents' => $periodCents,
+                        'late_fee_cents' => $state === 'overdue'
+                            ? (int) round($periodCents * $lateFeePct / 100)
+                            : 0,
+                        'confirmed_at' => null,
+                        'ledger_sequence' => null,
+                        'record_hash' => null,
+                    ];
+                }
+            }
+
+            $remainingBalanceCents = max(0, $expectedPerMember - $paidCents);
+            $immediateDueCents = $overdueCents + $dueNowCents + $accruedLateFeesCents;
+            $progressPercent = $duration > 0 ? round(($paidCount / $duration) * 100, 1) : 0.0;
+
+            if ($overdueCount > 0) {
+                $overdueMembersCount++;
+                $totalOverduePeriods += $overdueCount;
+            }
+
+            $poolExpectedCents += $expectedPerMember;
+            $poolCollectedCents += $paidCents;
+            $poolLateFeesCollectedCents += $paidLateFeesCents;
+            $poolRemainingBalanceCents += $remainingBalanceCents;
+            $poolOverdueCents += $overdueCents;
+            $poolDueNowCents += $dueNowCents;
+            $poolAccruedLateFeesCents += $accruedLateFeesCents;
+
+            $memberSummaries[] = [
+                'user_id' => $uid,
+                'name' => $member->name,
+                'role' => $role,
+                'participation_status' => $pStatus,
+                'paid_count' => $paidCount,
+                'paid_on_time_count' => $paidOnTimeCount,
+                'paid_late_count' => $paidLateCount,
+                'overdue_count' => $overdueCount,
+                'due_now_count' => $dueNowCount,
+                'upcoming_count' => $upcomingCount,
+                'unpaid_count' => max(0, $duration - $paidCount),
+                'duration_periods' => $duration,
+                'progress_percent' => $progressPercent,
+                'expected_cents' => $expectedPerMember,
+                'paid_cents' => $paidCents,
+                'paid_late_fees_cents' => $paidLateFeesCents,
+                'remaining_balance_cents' => $remainingBalanceCents,
+                'overdue_cents' => $overdueCents,
+                'due_now_cents' => $dueNowCents,
+                'accrued_late_fees_cents' => $accruedLateFeesCents,
+                'immediate_outstanding_cents' => $immediateDueCents,
+                'periods' => $periods,
+            ];
+        }
+
+        usort($paymentRecords, function ($a, $b) {
+            return strcmp($b['confirmed_at'] ?? '', $a['confirmed_at'] ?? '');
+        });
+
+        $poolProgressPercent = $poolExpectedCents > 0
+            ? round(($poolCollectedCents / $poolExpectedCents) * 100, 1)
+            : 0.0;
+
+        return [
+            'group_id' => $group->id,
+            'group_name' => $group->name,
+            'frequency' => $group->frequency ?? 'monthly',
+            'period_unit' => $unit,
+            'period_label' => $periodLabel,
+            'period_amount_cents' => $periodCents,
+            'duration_periods' => $duration,
+            'current_period' => $time['current_period'],
+            'term_start' => $time['start'],
+            'term_end' => $time['end'],
+            'grace_days' => $graceDays,
+            'late_fee_percent' => $lateFeePct,
+            'pool_summary' => [
+                'expected_total_cents' => $poolExpectedCents,
+                'collected_total_cents' => $poolCollectedCents,
+                'late_fees_collected_cents' => $poolLateFeesCollectedCents,
+                'remaining_balance_cents' => $poolRemainingBalanceCents,
+                'overdue_arrears_cents' => $poolOverdueCents,
+                'due_now_cents' => $poolDueNowCents,
+                'accrued_late_fees_cents' => $poolAccruedLateFeesCents,
+                'immediate_outstanding_cents' => $poolOverdueCents + $poolDueNowCents + $poolAccruedLateFeesCents,
+                'overdue_members_count' => $overdueMembersCount,
+                'overdue_periods_count' => $totalOverduePeriods,
+                'pool_progress_percent' => $poolProgressPercent,
+            ],
+            'members' => $memberSummaries,
+            'payment_records' => $paymentRecords,
+        ];
+    }
 }

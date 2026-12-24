@@ -15,6 +15,21 @@ use Kreait\Laravel\Firebase\Facades\Firebase;
 
 class ContributionController extends Controller
 {
+    public function index(Request $request, $groupId, SeettuCalculator $calculator)
+    {
+        $user = $request->user();
+        $group = $user->groups()
+            ->with(['members:id,name', 'contributions.ledgerEntry', 'agreement'])
+            ->findOrFail($groupId);
+
+        $matrix = $calculator->contributionMatrix($group);
+        $matrix['current_user_id'] = (int) $user->id;
+        $matrix['is_organizer'] = $group->isOrganizedBy($user->id);
+        $matrix['my_summary'] = collect($matrix['members'])->firstWhere('user_id', (int) $user->id);
+
+        return response()->json($matrix);
+    }
+
     public function store(Request $request, $groupId)
     {
         $data = $request->validate([
@@ -167,6 +182,14 @@ class ContributionController extends Controller
             'title' => 'Contribution Recorded',
             'message' => 'You successfully recorded a contribution of Rs. ' . number_format($amountCents / 100, 2) . ' for ' . $periodLabel . ' ' . $result['period_number'] . '.'
         ]);
+
+        if (! $group->isOrganizedBy($user->id) && $group->organizer) {
+            $group->organizer->appNotifications()->create([
+                'group_id' => $group->id,
+                'title' => 'Member Contribution Received',
+                'message' => "{$user->name} recorded Rs. " . number_format($amountCents / 100, 2) . " for {$periodLabel} {$result['period_number']} in '{$group->name}'.",
+            ]);
+        }
 
         if ($result['late_fee_cents'] > 0) {
             $user->appNotifications()->create([

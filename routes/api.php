@@ -51,6 +51,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups/{id}/agreements/{agreementId}/respond', [AgreementController::class, 'respond']);
 
     // Contribution / Ledger Routes
+    Route::get('/v1/groups/{id}/contributions', [ContributionController::class, 'index']);
     Route::post('/v1/groups/{id}/contributions', [ContributionController::class, 'store']);
     Route::get('/v1/groups/{id}/ledger/verify', [LedgerController::class, 'verify']);
 

@@ -407,10 +407,14 @@ class GroupController extends Controller
         $userId = $request->user()->id;
 
         $group = $request->user()->groups()
-            ->with(['agreement.acceptances', 'agreements.acceptances', 'members:id,name,phone', 'contributions', 'ledgerEntries'])
+            ->with(['agreement.acceptances', 'agreements.acceptances', 'members:id,name,phone', 'contributions.ledgerEntry', 'ledgerEntries'])
             ->findOrFail($id);
 
         $time = $calculator->timeState($group);
+        $matrix = $calculator->contributionMatrix($group);
+        $matrixMembersById = collect($matrix['members'])->keyBy('user_id');
+        $myMatrix = $matrixMembersById->get((int) $userId);
+        $poolSummary = $matrix['pool_summary'];
 
         $totalCollectedCents = $group->contributions->sum('amount_cents');
         $currentPeriod = $time['current_period'];
@@ -441,11 +445,17 @@ class GroupController extends Controller
         $groupData = $group->toArray();
         $groupData['is_organizer'] = $group->isOrganizedBy($userId);
         $groupData['has_contributions'] = $group->contributions->isNotEmpty();
-        $groupData['members'] = collect($groupData['members'])->map(function ($m) use ($paidCountsByUser, $currentPeriod) {
+        $groupData['members'] = collect($groupData['members'])->map(function ($m) use ($paidCountsByUser, $currentPeriod, $matrixMembersById) {
             $uid = (int) $m['id'];
             $paid = (int) ($paidCountsByUser[$uid] ?? 0);
+            $mm = $matrixMembersById->get($uid);
             $m['paid_count'] = $paid;
             $m['behind_count'] = max(0, $currentPeriod - $paid);
+            $m['overdue_count'] = (int) ($mm['overdue_count'] ?? 0);
+            $m['due_now_count'] = (int) ($mm['due_now_count'] ?? 0);
+            $m['remaining_balance_cents'] = (int) ($mm['remaining_balance_cents'] ?? 0);
+            $m['overdue_cents'] = (int) ($mm['overdue_cents'] ?? 0);
+            $m['progress_percent'] = (float) ($mm['progress_percent'] ?? 0);
             $m['participation_status'] = $m['pivot']['participation_status'] ?? 'active';
             return $m;
         })->values()->all();
@@ -485,6 +495,15 @@ class GroupController extends Controller
             'accepted_active_agreement' => $acceptedActive,
             'pending_agreement_version' => $pendingAg ? (int) $pendingAg->version : null,
             'needs_pending_vote' => $pendingAg !== null && ! $respondedPending && $myParticipationStatus === 'active',
+            'my_remaining_balance_cents' => (int) ($myMatrix['remaining_balance_cents'] ?? 0),
+            'my_overdue_count' => (int) ($myMatrix['overdue_count'] ?? 0),
+            'my_overdue_cents' => (int) ($myMatrix['overdue_cents'] ?? 0),
+            'my_due_now_count' => (int) ($myMatrix['due_now_count'] ?? 0),
+            'my_progress_percent' => (float) ($myMatrix['progress_percent'] ?? 0),
+            'pool_remaining_balance_cents' => (int) ($poolSummary['remaining_balance_cents'] ?? 0),
+            'pool_overdue_cents' => (int) ($poolSummary['overdue_arrears_cents'] ?? 0),
+            'overdue_members_count' => (int) ($poolSummary['overdue_members_count'] ?? 0),
+            'pool_progress_percent' => (float) ($poolSummary['pool_progress_percent'] ?? 0),
         ];
 
         return response()->json($groupData);

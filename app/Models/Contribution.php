@@ -16,4 +16,19 @@ class Contribution extends Model
         'status',
         'confirmed_at',
     ];
+
+    public function group()
+    {
+        return $this->belongsTo(Group::class);
+    }
+
+    public function user()
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    public function ledgerEntry()
+    {
+        return $this->hasOne(LedgerEntry::class);
+    }
 }
