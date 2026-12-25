@@ -4,6 +4,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\AgreementController;
+use App\Http\Controllers\AttestationController;
 use App\Http\Controllers\GroupController;
 use App\Http\Controllers\ContributionController;
 use App\Http\Controllers\SettlementController;
@@ -59,6 +60,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups/{id}/ledger/checkpoints', [LedgerController::class, 'storeCheckpoint']);
     Route::post('/v1/groups/{id}/ledger/corrections', [LedgerController::class, 'storeCorrection']);
     Route::post('/v1/groups/{id}/ledger/verifications', [LedgerController::class, 'recordVerification']);
+
+    // Pool Balance Attestation Routes
+    Route::get('/v1/groups/{id}/attestations', [AttestationController::class, 'index']);
+    Route::post('/v1/groups/{id}/attestations', [AttestationController::class, 'store']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);

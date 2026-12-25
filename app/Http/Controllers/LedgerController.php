@@ -52,7 +52,7 @@ class LedgerController extends Controller
         foreach ($entries as $entry) {
             $reason = null;
             $entrySigs = $signatures->get($entry->id) ?? collect();
-            $expectedRole = $entry->entry_type === 'contribution' ? 'member' : 'organiser';
+            $expectedRole = in_array($entry->entry_type, ['contribution', 'attestation'], true) ? 'member' : 'organiser';
             $sig = $entrySigs->firstWhere('sig_role', $expectedRole) ?? $entrySigs->first();
 
             if ((int) $entry->sequence !== $expectedSeq) {
@@ -88,6 +88,10 @@ class LedgerController extends Controller
                             || (int) ($rec['period'] ?? 0) !== (int) $c->period_number
                             || (int) ($rec['amount_cents'] ?? 0) !== (int) $c->amount_cents) {
                             $reason = 'Record does not match contribution';
+                        }
+                    } elseif ($entry->entry_type === 'attestation') {
+                        if ((int) ($rec['user_id'] ?? 0) !== (int) $sig->key_user_id) {
+                            $reason = 'Signer does not match attestation member';
                         }
                     } elseif (in_array($entry->entry_type, ['checkpoint', 'correction'], true)) {
                         if ((int) ($rec['organizer_id'] ?? 0) !== (int) $sig->key_user_id) {
@@ -182,7 +186,7 @@ class LedgerController extends Controller
 
         $bundle = $entries->map(function (LedgerEntry $entry) use ($signatures, $contributions) {
             $entrySigs = $signatures->get($entry->id) ?? collect();
-            $expectedRole = $entry->entry_type === 'contribution' ? 'member' : 'organiser';
+            $expectedRole = in_array($entry->entry_type, ['contribution', 'attestation'], true) ? 'member' : 'organiser';
             $sig = $entrySigs->firstWhere('sig_role', $expectedRole) ?? $entrySigs->first();
             $c = $entry->contribution_id ? $contributions->get($entry->contribution_id) : null;
 
