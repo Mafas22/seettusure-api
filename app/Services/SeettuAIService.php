@@ -8,6 +8,8 @@ use App\Models\PaymentEvidence;
 use App\Models\PenaltyRecord;
 use Exception;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class SeettuAIService
 {
@@ -26,14 +28,17 @@ class SeettuAIService
         $mySettlement = collect($settlement['settlements'])->firstWhere('user_id', (int) $user->id) ?? [];
 
         // Scenarios for this user (computed by SeettuCalculator, never by AI)
-        $simMissOne = collect($calculator->simulate($group, 'miss_one')['simulated_state'])->firstWhere('user_id', (int) $user->id)
-            ?? collect($calculator->simulate($group, 'miss_one')['simulated_state'])->first();
-        $simMissTwo = collect($calculator->simulate($group, 'miss_last_two')['simulated_state'])->firstWhere('user_id', (int) $user->id)
-            ?? collect($calculator->simulate($group, 'miss_last_two')['simulated_state'])->first();
-        $simWalkOut = collect($calculator->simulate($group, 'walk_out')['simulated_state'])->firstWhere('user_id', (int) $user->id)
-            ?? collect($calculator->simulate($group, 'walk_out')['simulated_state'])->first();
-        $simLate = collect($calculator->simulate($group, 'late_payments', null, 1, 2)['simulated_state'])->firstWhere('user_id', (int) $user->id)
-            ?? collect($calculator->simulate($group, 'late_payments', null, 1, 2)['simulated_state'])->first();
+        $simMissOneAll = $calculator->simulate($group, 'miss_one')['simulated_state'];
+        $simMissOne = collect($simMissOneAll)->firstWhere('user_id', (int) $user->id) ?? collect($simMissOneAll)->first() ?? [];
+
+        $simMissTwoAll = $calculator->simulate($group, 'miss_last_two')['simulated_state'];
+        $simMissTwo = collect($simMissTwoAll)->firstWhere('user_id', (int) $user->id) ?? collect($simMissTwoAll)->first() ?? [];
+
+        $simWalkOutAll = $calculator->simulate($group, 'walk_out')['simulated_state'];
+        $simWalkOut = collect($simWalkOutAll)->firstWhere('user_id', (int) $user->id) ?? collect($simWalkOutAll)->first() ?? [];
+
+        $simLateAll = $calculator->simulate($group, 'late_payments', null, 1, 2)['simulated_state'];
+        $simLate = collect($simLateAll)->firstWhere('user_id', (int) $user->id) ?? collect($simLateAll)->first() ?? [];
 
         $money = fn ($cents) => 'Rs. ' . number_format(((int) $cents) / 100, 2);
 
@@ -51,11 +56,16 @@ class SeettuAIService
             ? "{$periodLabel} {$nextPeriod['period_number']} — due {$nextPeriod['due_date']} (grace ends {$nextPeriod['grace_deadline']}, status: {$nextPeriod['state']})"
             : "All {$group->duration_months} {$unitPlural} are paid!";
 
-        // THIS user's own penalty records only
-        $myUnpaidPenaltiesCents = (int) PenaltyRecord::where('group_id', $group->id)
-            ->where('user_id', $user->id)
-            ->where('status', 'outstanding')
-            ->sum('amount_cents');
+        // Safe DB lookup for THIS user's unpaid penalties
+        $myUnpaidPenaltiesCents = 0;
+        try {
+            $myUnpaidPenaltiesCents = (int) PenaltyRecord::where('group_id', $group->id)
+                ->where('user_id', $user->id)
+                ->where('status', 'outstanding')
+                ->sum('amount_cents');
+        } catch (Throwable $e) {
+            Log::warning('SeettuAI PenaltyRecord lookup skipped: ' . $e->getMessage());
+        }
 
         // Build base context (accessible to BOTH members and organisers — NO other members' private data!)
         $context = "USER ROLE IN THIS GROUP: " . ($isOrganizer ? 'Organiser' : 'Member') . "\n\n"
@@ -74,7 +84,7 @@ class SeettuAIService
             . "- Missing Final 2 {$unitPlural} Rule: {$settlement['penalty_percent']}% ({$policyLabel}).\n"
             . "- Early-Exit / Walk-Out Rule: " . ($settlement['walkout_refund'] ? "Paid money stays in group until term end, then refunded minus penalty." : "Paid money is kept by the group (no refund).") . "\n\n"
             . "THIS USER'S PERSONAL FIGURES (Name: {$user->name}):\n"
-            . "- Contributions Paid: " . $money($myMatrix['paid_cents'] ?? 0) . " ({$myMatrix['paid_count']} of {$group->duration_months} {$unitPlural}, {$myMatrix['progress_percent']}%)\n"
+            . "- Contributions Paid: " . $money($myMatrix['paid_cents'] ?? 0) . " (" . ($myMatrix['paid_count'] ?? 0) . " of {$group->duration_months} {$unitPlural}, " . ($myMatrix['progress_percent'] ?? 0) . "%)\n"
             . "- Remaining Personal Balance: " . $money($myMatrix['remaining_balance_cents'] ?? 0) . "\n"
             . "- Next Payment Due: {$nextPaymentLine}\n"
             . "- Personal Overdue Count: " . ($myMatrix['overdue_count'] ?? 0) . " (" . $money($myMatrix['overdue_cents'] ?? 0) . ")\n"
@@ -84,6 +94,10 @@ class SeettuAIService
             . "- Scenario — Miss Final 2 {$unitPlural}: penalty " . $money($simMissTwo['simulated_penalty_cents'] ?? 0) . ", payout " . $money($simMissTwo['simulated_final_payout_cents'] ?? 0) . "\n"
             . "- Scenario — Walk Out Halfway: penalty " . $money($simWalkOut['simulated_penalty_cents'] ?? 0) . ", settlement at end " . $money($simWalkOut['simulated_final_payout_cents'] ?? 0) . "\n"
             . "- Scenario — Pay 2 {$unitPlural} Late: late fees " . $money($simLate['simulated_late_fees_cents'] ?? 0) . ", payout " . $money($simLate['simulated_final_payout_cents'] ?? 0) . "\n";
+
+        $overdueLines = [];
+        $exitLines = [];
+        $mc = null;
 
         // BACKEND-ENFORCED ROLE ACCESS:
         // Organiser-only data is ONLY queried and attached when $isOrganizer === true.
@@ -99,20 +113,35 @@ class SeettuAIService
                 ->values()
                 ->all();
 
-            $pendingExits = EarlyExitRequest::where('group_id', $group->id)
-                ->where('status', 'pending')
-                ->with('user:id,name')
-                ->get();
-            $exitLines = $pendingExits->map(
-                fn ($e) => ($e->user?->name ?? 'Member') . ": paid " . $money($e->paid_cents) . ", est. settlement " . $money($e->final_settlement_cents) . " (reason: {$e->reason})"
-            )->values()->all();
+            try {
+                $pendingExits = EarlyExitRequest::where('group_id', $group->id)
+                    ->where('status', 'pending')
+                    ->with('user:id,name')
+                    ->get();
+                $exitLines = $pendingExits->map(
+                    fn ($e) => ($e->user?->name ?? 'Member') . ": paid " . $money($e->paid_cents) . ", est. settlement " . $money($e->final_settlement_cents) . " (reason: {$e->reason})"
+                )->values()->all();
+            } catch (Throwable $e) {
+                Log::warning('SeettuAI EarlyExitRequest lookup skipped: ' . $e->getMessage());
+            }
 
-            $openDisputesCount = Dispute::where('group_id', $group->id)
-                ->whereIn('status', ['open', 'under_review'])
-                ->count();
-            $pendingProofsCount = PaymentEvidence::where('group_id', $group->id)
-                ->where('status', 'pending')
-                ->count();
+            $openDisputesCount = 0;
+            try {
+                $openDisputesCount = Dispute::where('group_id', $group->id)
+                    ->whereIn('status', ['open', 'under_review'])
+                    ->count();
+            } catch (Throwable $e) {
+                Log::warning('SeettuAI Dispute lookup skipped: ' . $e->getMessage());
+            }
+
+            $pendingProofsCount = 0;
+            try {
+                $pendingProofsCount = PaymentEvidence::where('group_id', $group->id)
+                    ->where('status', 'pending')
+                    ->count();
+            } catch (Throwable $e) {
+                Log::warning('SeettuAI PaymentEvidence lookup skipped: ' . $e->getMessage());
+            }
 
             $monthlyReport = $calculator->periodicReportData($group, now()->copy()->startOfMonth(), now());
             $mc = $monthlyReport['month_comparison'];
@@ -146,7 +175,6 @@ class SeettuAIService
 
         $messages = [['role' => 'system', 'content' => $systemPrompt]];
 
-        // Include recent conversation history (last 12 messages) for smooth follow-up context
         foreach (array_slice($history, -12) as $msg) {
             $messages[] = ['role' => $msg['role'], 'content' => $msg['content']];
         }
@@ -154,29 +182,101 @@ class SeettuAIService
         $messages[] = ['role' => 'user', 'content' => $newMessage];
 
         $apiKey = env('GROQ_API_KEY');
-        if (! $apiKey) {
-            throw new Exception('AI assistant key is not configured.');
+        if ($apiKey) {
+            $http = Http::timeout(45)->withHeaders([
+                'Authorization' => 'Bearer ' . $apiKey,
+                'Content-Type' => 'application/json',
+            ]);
+
+            if (app()->isLocal()) {
+                $http = $http->withoutVerifying();
+            }
+
+            foreach (['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'] as $model) {
+                try {
+                    $response = $http->post('https://api.groq.com/openai/v1/chat/completions', [
+                        'model' => $model,
+                        'messages' => $messages,
+                        'temperature' => 0.25,
+                    ]);
+
+                    if ($response->successful()) {
+                        $content = trim((string) $response->json('choices.0.message.content'));
+                        if ($content !== '') {
+                            return $content;
+                        }
+                    } else {
+                        Log::warning("SeettuAI Groq ({$model}) HTTP {$response->status()}: " . substr($response->body(), 0, 300));
+                    }
+                } catch (Throwable $e) {
+                    Log::warning("SeettuAI Groq ({$model}) exception: " . $e->getMessage());
+                }
+            }
         }
 
-        $http = Http::timeout(60)->withHeaders([
-            'Authorization' => 'Bearer ' . $apiKey,
-            'Content-Type' => 'application/json',
-        ]);
+        // Smart Calculation-Engine fallback if Groq is unreachable
+        return $this->directEngineFallback(
+            $newMessage,
+            $group->name,
+            $isOrganizer,
+            $money,
+            $pool,
+            $myMatrix,
+            $mySettlement,
+            $nextPaymentLine,
+            $settlement,
+            $overdueLines,
+            $exitLines,
+            $mc
+        );
+    }
 
-        if (app()->isLocal()) {
-            $http = $http->withoutVerifying();
+    private function directEngineFallback(
+        string $question,
+        string $groupName,
+        bool $isOrganizer,
+        callable $money,
+        array $pool,
+        array $myMatrix,
+        array $mySettlement,
+        string $nextPaymentLine,
+        array $settlement,
+        array $overdueLines,
+        array $exitLines,
+        ?array $mc
+    ): string {
+        $q = strtolower($question);
+
+        if ($isOrganizer && (str_contains($q, 'overdue') || str_contains($q, 'behind') || str_contains($q, 'late'))) {
+            $list = empty($overdueLines) ? 'No members are currently overdue!' : "\n- " . implode("\n- ", $overdueLines);
+            return "**Overdue Payments in {$groupName}**\n\n- Total overdue arrears: **{$money($pool['overdue_arrears_cents'])}**\n- Members: {$list}";
         }
 
-        $response = $http->post('https://api.groq.com/openai/v1/chat/completions', [
-            'model' => 'openai/gpt-oss-120b',
-            'messages' => $messages,
-            'temperature' => 0.25,
-        ]);
-
-        if ($response->failed()) {
-            throw new Exception('AI service returned status ' . $response->status());
+        if ($isOrganizer && (str_contains($q, 'exit') || str_contains($q, 'walk'))) {
+            $list = empty($exitLines) ? 'There are no pending early-exit requests.' : "\n- " . implode("\n- ", $exitLines);
+            return "**Pending Early-Exit Requests in {$groupName}**\n{$list}";
         }
 
-        return trim((string) $response->json('choices.0.message.content'));
+        if ($isOrganizer && str_contains($q, 'month') && $mc) {
+            return "**Monthly Financial Summary ({$mc['current_month_label']})**\n\n"
+                . "- Collected this month: **{$money($mc['current_collected_cents'])}** ({$mc['current_payments_count']} payments)\n"
+                . "- Collected last month ({$mc['previous_month_label']}): **{$money($mc['previous_collected_cents'])}** ({$mc['previous_payments_count']} payments)\n"
+                . "- {$mc['trend_text']}";
+        }
+
+        if (str_contains($q, 'payout') || str_contains($q, 'settle')) {
+            return "**Your Payout Summary for {$groupName}**\n\n"
+                . "- Paid so far: **{$money($myMatrix['paid_cents'] ?? 0)}**\n"
+                . "- Late fees: **{$money($mySettlement['late_fees_cents'] ?? 0)}**\n"
+                . "- Expected end-of-agreement payout: **{$money($mySettlement['final_payout_cents'] ?? 0)}**\n"
+                . "- Payout release date: **{$settlement['payout_release_date']}** (no early payouts).";
+        }
+
+        return "**{$groupName} — Financial Summary**\n\n"
+            . "- Group collected so far: **{$money($pool['collected_total_cents'])}** of **{$money($pool['expected_total_cents'])}** ({$pool['pool_progress_percent']}%)\n"
+            . "- Group remaining balance: **{$money($pool['remaining_balance_cents'])}**\n"
+            . "- Your paid contributions: **{$money($myMatrix['paid_cents'] ?? 0)}**\n"
+            . "- Your next payment: **{$nextPaymentLine}**\n"
+            . "- Your expected final payout: **{$money($mySettlement['final_payout_cents'] ?? 0)}** (released {$settlement['payout_release_date']}).";
     }
 }
