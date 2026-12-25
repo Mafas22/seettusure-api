@@ -312,6 +312,200 @@ class SeettuAIService
         return trim($text);
     }
 
+    /**
+     * Feature 20: AI Financial Report Explainer (Weekly & Monthly reports in plain language).
+     */
+    public function explainFinancialReport($group, $user, string $type = 'monthly', string $language = 'english'): array
+    {
+        $group->loadMissing(['members:id,name', 'contributions.ledgerEntry', 'agreement']);
+        $calculator = app(SeettuCalculator::class);
+        $isOrganizer = $group->isOrganizedBy($user->id);
+
+        $now = now();
+        $reportType = $type === 'weekly' ? 'weekly' : 'monthly';
+        $from = $reportType === 'weekly' ? $now->copy()->startOfWeek() : $now->copy()->startOfMonth();
+        $to = $now->copy();
+
+        $report = $calculator->periodicReportData($group, $from, $to);
+        $evc = $report['expected_vs_collected'];
+        $perf = $report['performance'];
+        $mc = $report['month_comparison'];
+        $money = fn ($cents) => 'Rs. ' . number_format(((int) $cents) / 100, 2);
+
+        // Early exits summary (real DB + calculator)
+        $approvedExits = 0;
+        $pendingExits = 0;
+        $retainedFromExitsCents = 0;
+        $exitSettlementsCents = 0;
+        try {
+            $exits = EarlyExitRequest::where('group_id', $group->id)->get();
+            $approved = $exits->where('status', 'approved');
+            $approvedExits = $approved->count();
+            $pendingExits = $exits->where('status', 'pending')->count();
+            $retainedFromExitsCents = (int) $approved->sum('retained_in_group_cents');
+            $exitSettlementsCents = (int) $approved->sum('final_settlement_cents');
+        } catch (Throwable $e) {
+            Log::warning('ReportExplainer EarlyExit lookup skipped: ' . $e->getMessage());
+        }
+
+        $sampleWalkout = $calculator->earlyExitPreview($group, (int) $user->id);
+        $overdueCount = (int) $evc['overdue_count'];
+        $overdueMembersCount = collect($report['missed_and_overdue'])->pluck('user_id')->unique()->count();
+
+        $langInstruction = match ($language) {
+            'singlish' => 'Write the ENTIRE explanation in warm, simple Singlish (Sinhala using English letters).',
+            'thanglish' => 'Write the ENTIRE explanation in warm, simple Thanglish (Tamil using English letters).',
+            'tamil' => 'Write the ENTIRE explanation in clear, simple Tamil Unicode script (தமிழ்).',
+            'sinhala' => 'Write the ENTIRE explanation in clear, simple Sinhala Unicode script (සිංහල).',
+            default => 'Write the ENTIRE explanation in warm, simple everyday English.',
+        };
+
+        $facts = "REPORT TYPE: " . ucfirst($reportType) . " Financial Report ({$report['period_start']} to {$report['period_end']})\n"
+            . "GROUP: {$group->name} (Active Members: {$group->members->count()})\n"
+            . "USER ROLE: " . ($isOrganizer ? 'Organiser' : 'Member') . "\n"
+            . "FINANCIAL PERFORMANCE:\n"
+            . "- Expected Full Pool: " . $money($evc['overall_expected_cents']) . "\n"
+            . "- Total Collected So Far: " . $money($evc['overall_collected_cents']) . " ({$perf['collection_rate_percent']}%)\n"
+            . "- Collected in This " . ucfirst($reportType) . " Period: " . $money($evc['range_collected_cents']) . " ({$evc['range_payments_count']} payment(s))\n"
+            . "- Remaining Unpaid Balance: " . $money($evc['overall_outstanding_cents']) . "\n"
+            . "- Penalties & Late Fees: " . $money($evc['overall_penalties_cents']) . "\n"
+            . "- On-Time Payment Rate: {$perf['on_time_rate_percent']}% (Rating: {$perf['rating']})\n\n"
+            . "CHANGES IN GROUP FINANCES ({$mc['current_month_label']} vs {$mc['previous_month_label']}):\n"
+            . "- Current Month Collected: " . $money($mc['current_collected_cents']) . " ({$mc['current_payments_count']} payment(s), late fees: " . $money($mc['current_late_fees_cents']) . ")\n"
+            . "- Previous Month Collected: " . $money($mc['previous_collected_cents']) . " ({$mc['previous_payments_count']} payment(s), late fees: " . $money($mc['previous_late_fees_cents']) . ")\n"
+            . "- Trend: {$mc['trend_text']} ({$mc['percent_change']}% change)\n\n"
+            . "OVERDUE PAYMENT TRENDS:\n"
+            . "- Overdue Unpaid Periods: {$overdueCount} across {$overdueMembersCount} member(s)\n"
+            . ($isOrganizer && ! empty($report['missed_and_overdue'])
+                ? "- Overdue Details: " . collect($report['missed_and_overdue'])->take(6)->map(fn ($o) => "{$o['member_name']} ({$o['period_text']}, " . $money($o['amount_cents']) . ")")->join('; ') . "\n"
+                : "- Privacy Note: Only aggregate overdue counts shown.\n")
+            . "\nEARLY EXITS & FINANCIAL IMPACT:\n"
+            . "- Approved Early Exits: {$approvedExits} | Pending Exit Requests: {$pendingExits}\n"
+            . "- Money Kept in Group Pool from Approved Exits: " . $money($retainedFromExitsCents) . "\n"
+            . "- End-of-Term Exit Settlements Scheduled: " . $money($exitSettlementsCents) . "\n"
+            . "- Group Walk-Out Rule: " . ($sampleWalkout['walkout_refund_allowed']
+                ? "Money already paid stays in the group until {$sampleWalkout['payout_release_date']}, then refunded minus {$sampleWalkout['walkout_penalty_percent']}% penalty."
+                : "All contributed money stays permanently in the group pool with no refund.") . "\n";
+
+        $prompt = "You are Seettu AI, explaining a Seettu group's financial report to an everyday user.\n"
+            . "{$langInstruction}\n\n"
+            . "VERIFIED REPORT DATA (from Financial Calculation Engine):\n{$facts}\n"
+            . "INSTRUCTIONS:\n"
+            . "1. Use ONLY the exact Rs. figures above. Never invent numbers or use ₹.\n"
+            . "2. Never use raw HTML tags like <br> or <b>. Use clean Markdown headings and bullet points.\n"
+            . "3. Structure your explanation into 4 short, easy-to-read sections:\n"
+            . "   - **Quick Summary** (how the group performed this {$reportType})\n"
+            . "   - **Changes in Group Finances** (comparing this month vs last month)\n"
+            . "   - **Overdue Payment Trends** (whether payments are on time or falling behind)\n"
+            . "   - **Impact of Early Exits** (how exits affect the pool and remaining members)\n"
+            . "4. Keep it friendly, concise, and easy for anyone to understand.";
+
+        $explanation = null;
+
+        // Try Gemini if configured
+        $geminiKey = trim((string) (config('services.gemini.key') ?: env('GEMINI_API_KEY', '')));
+        if ($geminiKey !== '') {
+            $geminiModel = trim((string) config('services.gemini.model', 'gemini-2.5-flash'));
+            try {
+                $gRes = Http::timeout(45)->withoutVerifying()->withHeaders(['Content-Type' => 'application/json'])
+                    ->post("https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent?key={$geminiKey}", [
+                        'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
+                        'generationConfig' => ['temperature' => 0.4],
+                    ]);
+                if ($gRes->successful()) {
+                    $gText = trim((string) data_get($gRes->json(), 'candidates.0.content.parts.0.text', ''));
+                    if ($gText !== '') {
+                        $explanation = $this->sanitizeReply($gText);
+                    }
+                }
+            } catch (Throwable $e) {
+                Log::warning('ReportExplainer Gemini error: ' . $e->getMessage());
+            }
+        }
+
+        // Try Groq if Gemini did not return
+        if ($explanation === null) {
+            $apiKey = trim((string) (config('services.groq.key') ?: env('GROQ_API_KEY', '')));
+            if ($apiKey !== '') {
+                $preferred = trim((string) config('services.groq.model', 'openai/gpt-oss-120b'));
+                $models = array_values(array_unique(array_filter([$preferred, 'openai/gpt-oss-120b', 'llama-3.3-70b-versatile'])));
+                foreach ($models as $model) {
+                    try {
+                        $res = Http::timeout(45)->withoutVerifying()->withHeaders([
+                            'Authorization' => 'Bearer ' . $apiKey,
+                            'Content-Type' => 'application/json',
+                            'User-Agent' => 'SeettuSureApp/1.0',
+                        ])->post('https://api.groq.com/openai/v1/chat/completions', [
+                            'model' => $model,
+                            'messages' => [
+                                ['role' => 'system', 'content' => $prompt],
+                                ['role' => 'user', 'content' => "Please explain our {$reportType} financial report in simple language."],
+                            ],
+                            'temperature' => 0.4,
+                            'max_tokens' => 700,
+                            'frequency_penalty' => 0.6,
+                            'presence_penalty' => 0.3,
+                        ]);
+
+                        if ($res->successful()) {
+                            $content = trim((string) $res->json('choices.0.message.content'));
+                            if ($content !== '' && ! preg_match('/(\S+)(?:\s+\1){3,}/u', $content)) {
+                                $explanation = $this->sanitizeReply($content);
+                                break;
+                            }
+                        }
+                    } catch (Throwable $e) {
+                        Log::warning("ReportExplainer Groq ({$model}) error: " . $e->getMessage());
+                    }
+                }
+            }
+        }
+
+        // Deterministic plain-English fallback if AI providers are unreachable
+        if ($explanation === null) {
+            $explanation = "### Quick Summary\n"
+                . "Your group **{$group->name}** has collected **{$money($evc['overall_collected_cents'])}** out of **{$money($evc['overall_expected_cents'])}** (**{$perf['collection_rate_percent']}%**). During this {$reportType} period ({$report['period_start']} to {$report['period_end']}), **{$money($evc['range_collected_cents'])}** was collected across **{$evc['range_payments_count']}** payment(s).\n\n"
+                . "### Changes in Group Finances\n"
+                . "- **{$mc['current_month_label']}**: **{$money($mc['current_collected_cents'])}** ({$mc['current_payments_count']} payment(s))\n"
+                . "- **{$mc['previous_month_label']}**: **{$money($mc['previous_collected_cents'])}** ({$mc['previous_payments_count']} payment(s))\n"
+                . "- {$mc['trend_text']}\n\n"
+                . "### Overdue Payment Trends\n"
+                . ($overdueCount === 0
+                    ? "Great news! There are **0 overdue payments** right now, and the on-time rate is **{$perf['on_time_rate_percent']}%**.\n\n"
+                    : "There are currently **{$overdueCount} overdue payment(s)** across **{$overdueMembersCount} member(s)**, with **{$money($evc['overall_penalties_cents'])}** in total late fees and penalties.\n\n")
+                . "### Impact of Early Exits\n"
+                . ($approvedExits === 0 && $pendingExits === 0
+                    ? "No members have left early so far. Because payouts happen only at the end of the agreement, remaining members' savings stay protected even if someone exits early."
+                    : "There are **{$approvedExits} approved exit(s)** and **{$pendingExits} pending request(s)**. **{$money($retainedFromExitsCents)}** stays inside the group pool, protecting remaining members' end-of-agreement payouts.");
+        }
+
+        return [
+            'group_id' => (int) $group->id,
+            'group_name' => $group->name,
+            'report_type' => $reportType,
+            'language' => $language,
+            'period_start' => $report['period_start'],
+            'period_end' => $report['period_end'],
+            'generated_at' => $now->format('Y-m-d H:i'),
+            'metrics' => [
+                'expected_cents' => (int) $evc['overall_expected_cents'],
+                'collected_cents' => (int) $evc['overall_collected_cents'],
+                'range_collected_cents' => (int) $evc['range_collected_cents'],
+                'outstanding_cents' => (int) $evc['overall_outstanding_cents'],
+                'penalties_cents' => (int) $evc['overall_penalties_cents'],
+                'collection_rate_percent' => (float) $perf['collection_rate_percent'],
+                'on_time_rate_percent' => (float) $perf['on_time_rate_percent'],
+                'rating' => $perf['rating'],
+                'overdue_count' => $overdueCount,
+                'month_percent_change' => (float) $mc['percent_change'],
+                'month_trend_text' => $mc['trend_text'],
+                'approved_exits' => $approvedExits,
+                'pending_exits' => $pendingExits,
+            ],
+            'explanation_markdown' => $explanation,
+        ];
+    }
+
     private function directEngineFallback(
         string $question,
         string $groupName,

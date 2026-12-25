@@ -22,6 +22,7 @@ use App\Http\Controllers\PaymentEvidenceController;
 use App\Http\Controllers\DisputeController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ScheduledReportController;
+use App\Http\Controllers\ReportExplainerController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -130,6 +131,9 @@ Route::middleware('auth:sanctum')->group(function () {
     // AI Chatbot Routes
     Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);
     Route::get('/v1/groups/{id}/chat/history', [ChatbotController::class, 'getHistory']);
+
+    // AI Financial Report Explainer (Feature 20)
+    Route::post('/v1/groups/{id}/reports/explain', [ReportExplainerController::class, 'explain']);
 
     // Notification Routes
     Route::get('/v1/notifications', [NotificationController::class, 'index']);
