@@ -118,6 +118,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/v1/groups/{id}/report', [ReportController::class, 'generatePdf']);
     Route::get('/v1/groups/{id}/report/{type}', [ReportController::class, 'periodic'])
         ->where('type', 'daily|weekly|monthly');
+    Route::get('/v1/groups/{id}/reports/{reportType}', [ReportController::class, 'customReport'])
+        ->where('reportType', 'member-contributions|outstanding-payments|late-payments|penalties|payouts|settlements|agreement-completion');
 
     // AI Chatbot Route
     Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);
