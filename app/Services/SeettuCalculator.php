@@ -1512,4 +1512,204 @@ class SeettuCalculator
             'members' => $memberCalculations,
         ];
     }
+
+    // ---------- Feature 18: Automated Weekly, Monthly, Daily & Custom Date-Range Reports ----------
+
+    public function periodicReportData(Group $group, Carbon $from, Carbon $to, ?int $memberId = null): array
+    {
+        $now = now();
+        $group->loadMissing(['members:id,name', 'contributions.ledgerEntry', 'agreement']);
+
+        $matrix = $this->contributionMatrix($group, $now);
+        $settlement = $this->settlement($group, $now);
+        $periodLabel = $group->periodLabel();
+        $unit = $group->periodUnit();
+
+        $fromStart = $from->copy()->startOfDay();
+        $toEnd = $to->copy()->endOfDay();
+
+        // Filter members if member_id is specified
+        $filteredMembers = $memberId
+            ? array_values(array_filter($matrix['members'], fn ($m) => (int) $m['user_id'] === $memberId))
+            : $matrix['members'];
+
+        $filteredSettlements = $memberId
+            ? array_values(array_filter($settlement['settlements'], fn ($s) => (int) $s['user_id'] === $memberId))
+            : $settlement['settlements'];
+
+        // Expected vs collected within date range + overall
+        $rangeExpectedCents = 0;
+        $rangeCollectedCents = 0;
+        $rangeLateFeesCents = 0;
+        $rangePaymentsCount = 0;
+        $rangeOnTimeCount = 0;
+
+        $overallExpectedCents = 0;
+        $overallCollectedCents = 0;
+        $overallOutstandingCents = 0;
+        $overallPenaltiesCents = 0;
+        $missedAndOverdue = [];
+        $memberWiseHistory = [];
+
+        foreach ($filteredMembers as $m) {
+            $overallExpectedCents += (int) $m['expected_cents'];
+            $overallCollectedCents += (int) $m['paid_cents'];
+            $overallOutstandingCents += (int) $m['remaining_balance_cents'];
+            $overallPenaltiesCents += (int) $m['paid_late_fees_cents'] + (int) $m['accrued_late_fees_cents'];
+
+            $memberRangePaidCents = 0;
+            $memberRangeCount = 0;
+            $memberRangeLateCents = 0;
+            $memberPayments = [];
+
+            foreach ($m['periods'] as $p) {
+                $due = Carbon::parse($p['due_date'])->startOfDay();
+                if ($due->between($fromStart, $toEnd) && $m['participation_status'] === 'active') {
+                    $rangeExpectedCents += (int) $p['amount_cents'];
+                }
+
+                if ($p['confirmed_at']) {
+                    $paidAt = Carbon::parse($p['confirmed_at']);
+                    if ($paidAt->between($fromStart, $toEnd)) {
+                        $rangeCollectedCents += (int) $p['amount_cents'];
+                        $rangeLateFeesCents += (int) $p['late_fee_cents'];
+                        $rangePaymentsCount++;
+                        if ($p['state'] === 'paid_on_time') {
+                            $rangeOnTimeCount++;
+                        }
+                        $memberRangePaidCents += (int) $p['amount_cents'];
+                        $memberRangeCount++;
+                        $memberRangeLateCents += (int) $p['late_fee_cents'];
+                        $memberPayments[] = [
+                            'period_text' => "{$periodLabel} {$p['period_number']}",
+                            'amount_cents' => (int) $p['amount_cents'],
+                            'late_fee_cents' => (int) $p['late_fee_cents'],
+                            'status_label' => $p['state'] === 'paid_late' ? 'Paid Late' : 'Paid on Time',
+                            'confirmed_at' => $p['confirmed_at'],
+                        ];
+                    }
+                } elseif ($p['state'] === 'overdue') {
+                    $missedAndOverdue[] = [
+                        'user_id' => (int) $m['user_id'],
+                        'member_name' => $m['name'],
+                        'period_text' => "{$periodLabel} {$p['period_number']}",
+                        'due_date' => $p['due_date'],
+                        'grace_deadline' => $p['grace_deadline'],
+                        'amount_cents' => (int) $p['amount_cents'],
+                        'late_fee_cents' => (int) $p['late_fee_cents'],
+                    ];
+                }
+            }
+
+            $memberWiseHistory[] = [
+                'user_id' => (int) $m['user_id'],
+                'name' => $m['name'],
+                'role' => ($m['role'] ?? 'member') === 'organizer' ? 'Organiser' : 'Member',
+                'paid_in_range_count' => $memberRangeCount,
+                'paid_in_range_cents' => $memberRangePaidCents,
+                'late_fees_in_range_cents' => $memberRangeLateCents,
+                'total_paid_count' => (int) $m['paid_count'],
+                'duration_periods' => (int) $m['duration_periods'],
+                'remaining_balance_cents' => (int) $m['remaining_balance_cents'],
+                'overdue_count' => (int) $m['overdue_count'],
+                'payments' => $memberPayments,
+            ];
+        }
+
+        // Add agreement penalties from settlement
+        foreach ($filteredSettlements as $s) {
+            $overallPenaltiesCents += (int) $s['penalty_cents'];
+        }
+
+        // Current month vs previous month comparison
+        $curMonthStart = $now->copy()->startOfMonth();
+        $curMonthEnd = $now->copy()->endOfMonth();
+        $prevMonthStart = $now->copy()->subMonthNoOverflow()->startOfMonth();
+        $prevMonthEnd = $now->copy()->subMonthNoOverflow()->endOfMonth();
+
+        $contribs = $memberId
+            ? $group->contributions->where('user_id', $memberId)
+            : $group->contributions;
+
+        $curContribs = $contribs->filter(fn ($c) => $c->confirmed_at && Carbon::parse($c->confirmed_at)->between($curMonthStart, $curMonthEnd));
+        $prevContribs = $contribs->filter(fn ($c) => $c->confirmed_at && Carbon::parse($c->confirmed_at)->between($prevMonthStart, $prevMonthEnd));
+
+        $curCents = (int) $curContribs->sum('amount_cents');
+        $prevCents = (int) $prevContribs->sum('amount_cents');
+        $diffCents = $curCents - $prevCents;
+        $pctChange = $prevCents > 0
+            ? round(($diffCents / $prevCents) * 100, 1)
+            : ($curCents > 0 ? 100.0 : 0.0);
+
+        if ($diffCents > 0) {
+            $trendText = 'Collections increased by Rs. ' . number_format($diffCents / 100, 2) . ' compared to ' . $prevMonthStart->format('F Y') . '.';
+        } elseif ($diffCents < 0) {
+            $trendText = 'Collections are Rs. ' . number_format(abs($diffCents) / 100, 2) . ' lower than ' . $prevMonthStart->format('F Y') . '.';
+        } else {
+            $trendText = 'Collections are at the exact same level as ' . $prevMonthStart->format('F Y') . '.';
+        }
+
+        $overallCollectionRate = $overallExpectedCents > 0
+            ? round(($overallCollectedCents / $overallExpectedCents) * 100, 1)
+            : 0.0;
+        $onTimeRate = $rangePaymentsCount > 0
+            ? round(($rangeOnTimeCount / $rangePaymentsCount) * 100, 1)
+            : 100.0;
+
+        $payoutTotalCents = array_sum(array_column($filteredSettlements, 'final_payout_cents'));
+
+        return [
+            'group_id' => (int) $group->id,
+            'group_name' => $group->name,
+            'period_start' => $from->toDateString(),
+            'period_end' => $to->toDateString(),
+            'period_label' => $periodLabel,
+            'period_unit' => $unit,
+            'filter_member_id' => $memberId,
+            'filter_member_name' => $memberId && ! empty($filteredMembers) ? $filteredMembers[0]['name'] : 'All Members',
+            'expected_vs_collected' => [
+                'range_expected_cents' => $rangeExpectedCents,
+                'range_collected_cents' => $rangeCollectedCents,
+                'range_late_fees_cents' => $rangeLateFeesCents,
+                'range_payments_count' => $rangePaymentsCount,
+                'overall_expected_cents' => $overallExpectedCents,
+                'overall_collected_cents' => $overallCollectedCents,
+                'overall_outstanding_cents' => $overallOutstandingCents,
+                'overall_penalties_cents' => $overallPenaltiesCents,
+                'overdue_count' => count($missedAndOverdue),
+            ],
+            'performance' => [
+                'collection_rate_percent' => $overallCollectionRate,
+                'on_time_rate_percent' => $onTimeRate,
+                'rating' => $overallCollectionRate >= 80 && count($missedAndOverdue) === 0
+                    ? 'Excellent'
+                    : (count($missedAndOverdue) === 0 ? 'On Track' : 'Needs Attention'),
+            ],
+            'month_comparison' => [
+                'current_month_label' => $curMonthStart->format('F Y'),
+                'previous_month_label' => $prevMonthStart->format('F Y'),
+                'current_collected_cents' => $curCents,
+                'current_payments_count' => $curContribs->count(),
+                'current_late_fees_cents' => (int) $curContribs->sum('late_fee_cents'),
+                'previous_collected_cents' => $prevCents,
+                'previous_payments_count' => $prevContribs->count(),
+                'previous_late_fees_cents' => (int) $prevContribs->sum('late_fee_cents'),
+                'difference_cents' => $diffCents,
+                'percent_change' => $pctChange,
+                'trend_text' => $trendText,
+            ],
+            'missed_and_overdue' => $missedAndOverdue,
+            'member_history' => $memberWiseHistory,
+            'payout_summary' => [
+                'payout_release_date' => $settlement['payout_release_date'],
+                'total_payout_cents' => (int) $payoutTotalCents,
+                'members' => array_map(fn ($s) => [
+                    'name' => $s['name'],
+                    'paid_cents' => (int) $s['paid_cents'],
+                    'penalty_cents' => (int) $s['penalty_cents'] + (int) $s['late_fees_cents'],
+                    'final_payout_cents' => (int) $s['final_payout_cents'],
+                ], $filteredSettlements),
+            ],
+        ];
+    }
 }

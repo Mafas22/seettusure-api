@@ -109,4 +109,9 @@ class Group extends Model
     {
         return $this->hasMany(Dispute::class)->orderByDesc('created_at')->orderByDesc('id');
     }
+
+    public function scheduledReports()
+    {
+        return $this->hasMany(ScheduledReport::class)->orderByDesc('generated_at')->orderByDesc('id');
+    }
 }

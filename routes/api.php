@@ -21,6 +21,7 @@ use App\Http\Controllers\CalculationController;
 use App\Http\Controllers\PaymentEvidenceController;
 use App\Http\Controllers\DisputeController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\ScheduledReportController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -120,6 +121,11 @@ Route::middleware('auth:sanctum')->group(function () {
         ->where('type', 'daily|weekly|monthly');
     Route::get('/v1/groups/{id}/reports/{reportType}', [ReportController::class, 'customReport'])
         ->where('reportType', 'member-contributions|outstanding-payments|late-payments|penalties|payouts|settlements|agreement-completion');
+
+    // Automated Weekly, Monthly, Daily & Custom Date-Range Reports
+    Route::get('/v1/groups/{id}/automated-reports', [ScheduledReportController::class, 'index']);
+    Route::post('/v1/groups/{id}/automated-reports/generate', [ScheduledReportController::class, 'generate']);
+    Route::get('/v1/groups/{id}/automated-reports/pdf', [ScheduledReportController::class, 'pdf']);
 
     // AI Chatbot Route
     Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);
