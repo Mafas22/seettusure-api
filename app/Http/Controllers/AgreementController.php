@@ -36,8 +36,21 @@ class AgreementController extends Controller
             return $this->formatAgreement($ag, (int) $user->id, $activeMembers, $activeMemberIds);
         })->values();
 
-        $active = $formattedVersions->firstWhere('status', 'active');
-        $pending = $formattedVersions->firstWhere('status', 'pending_approval');
+        // Attach side-by-side changes from the previous version for complete change history
+        $versionsWithDiffs = $formattedVersions->map(function (array $ver, int $idx) use ($formattedVersions) {
+            $prev = $formattedVersions->get($idx + 1);
+            $ver['changes_from_previous'] = $prev
+                ? array_values(array_filter($this->compareAgreements($prev, $ver), fn ($row) => $row['changed']))
+                : [];
+            return $ver;
+        })->values();
+
+        $active = $versionsWithDiffs->firstWhere('status', 'active');
+        $pending = $versionsWithDiffs->firstWhere('status', 'pending_approval');
+
+        $pendingComparison = ($active && $pending)
+            ? $this->compareAgreements($active, $pending)
+            : [];
 
         return response()->json([
             'group_id' => $group->id,
@@ -47,7 +60,8 @@ class AgreementController extends Controller
             'active_member_count' => count($activeMemberIds),
             'active_agreement' => $active,
             'pending_agreement' => $pending,
-            'versions' => $formattedVersions,
+            'pending_comparison' => $pendingComparison,
+            'versions' => $versionsWithDiffs,
         ]);
     }
 
@@ -454,5 +468,91 @@ class AgreementController extends Controller
             'pending_member_names' => $pendingNames,
             'approvals' => $approvals,
         ];
+    }
+
+    /**
+     * Build a plain-English side-by-side comparison between an original and proposed agreement.
+     */
+    private function compareAgreements(array $original, array $proposed): array
+    {
+        $fmtSchedule = function (array $ag): string {
+            $s = $ag['schedule_rules'] ?? [];
+            $cents = (int) ($s['contribution_cents'] ?? 0);
+            $freq = ucfirst((string) ($s['frequency'] ?? 'monthly'));
+            $dur = (int) ($s['duration_periods'] ?? 0);
+            return 'Rs. ' . number_format($cents / 100, 2) . " ({$freq}, {$dur} periods)";
+        };
+
+        $fmtDates = function (array $ag): string {
+            $s = $ag['schedule_rules'] ?? [];
+            return ($s['start_date'] ?? '-') . ' to ' . ($s['end_date'] ?? '-');
+        };
+
+        $fmtPolicy = function (?string $key): string {
+            return match ($key) {
+                'pct_total' => '% of Full Seettu',
+                'flat_one_month' => '1 Period Flat Fee',
+                'same_as_default' => 'Same as Default',
+                default => '% of Unpaid Amount',
+            };
+        };
+
+        $rows = [
+            [
+                'field' => 'Payment & Schedule',
+                'original' => $fmtSchedule($original),
+                'proposed' => $fmtSchedule($proposed),
+            ],
+            [
+                'field' => 'Agreement Dates',
+                'original' => $fmtDates($original),
+                'proposed' => $fmtDates($proposed),
+            ],
+            [
+                'field' => 'Payout Release Window',
+                'original' => (data_get($original, 'payout_rules.payout_release_days', 3)) . ' day(s) after end',
+                'proposed' => (data_get($proposed, 'payout_rules.payout_release_days', 3)) . ' day(s) after end',
+            ],
+            [
+                'field' => 'Auto-Deduct Dues',
+                'original' => data_get($original, 'payout_rules.require_all_dues_settled', true) ? 'Yes' : 'No',
+                'proposed' => data_get($proposed, 'payout_rules.require_all_dues_settled', true) ? 'Yes' : 'No',
+            ],
+            [
+                'field' => 'Late-Payment Grace Period',
+                'original' => (data_get($original, 'late_fee_rules.grace_days', 5)) . ' day(s)',
+                'proposed' => (data_get($proposed, 'late_fee_rules.grace_days', 5)) . ' day(s)',
+            ],
+            [
+                'field' => 'Late-Payment Fee',
+                'original' => (data_get($original, 'late_fee_rules.late_fee_percent', 2)) . '%',
+                'proposed' => (data_get($proposed, 'late_fee_rules.late_fee_percent', 2)) . '%',
+            ],
+            [
+                'field' => 'Missing Final 2 Periods Penalty',
+                'original' => data_get($original, 'penalty_rules.amount', 5) . '% (' . $fmtPolicy(data_get($original, 'penalty_rules.policy')) . ')',
+                'proposed' => data_get($proposed, 'penalty_rules.amount', 5) . '% (' . $fmtPolicy(data_get($proposed, 'penalty_rules.policy')) . ')',
+            ],
+            [
+                'field' => 'Early-Exit Refund Rule',
+                'original' => data_get($original, 'walkout_rules.refund', true) ? 'Refund minus penalty at end' : 'Kept by group (no refund)',
+                'proposed' => data_get($proposed, 'walkout_rules.refund', true) ? 'Refund minus penalty at end' : 'Kept by group (no refund)',
+            ],
+            [
+                'field' => 'Early-Exit Penalty',
+                'original' => data_get($original, 'walkout_rules.walkout_penalty_percent', 5) . '% (' . $fmtPolicy(data_get($original, 'walkout_rules.walkout_penalty_policy', 'same_as_default')) . ')',
+                'proposed' => data_get($proposed, 'walkout_rules.walkout_penalty_percent', 5) . '% (' . $fmtPolicy(data_get($proposed, 'walkout_rules.walkout_penalty_policy', 'same_as_default')) . ')',
+            ],
+            [
+                'field' => 'Early-Exit Notice',
+                'original' => (data_get($original, 'walkout_rules.notice_days', 14)) . ' day(s)',
+                'proposed' => (data_get($proposed, 'walkout_rules.notice_days', 14)) . ' day(s)',
+            ],
+        ];
+
+        return array_map(function (array $row) {
+            $row['changed'] = $row['original'] !== $row['proposed'];
+            return $row;
+        }, $rows);
     }
 }
