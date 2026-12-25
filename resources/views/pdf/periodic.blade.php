@@ -54,7 +54,7 @@
                     <td>{{ $p['period'] }}</td>
                     <td class="num">Rs. {{ number_format($p['amount'] / 100, 2) }}</td>
                     <td class="num">Rs. {{ number_format($p['late_fee'] / 100, 2) }}</td>
-                    <td>{{ ucfirst($p['status']) }}</td>
+                    <td>{{ $p['status'] === 'late' ? 'Paid Late' : 'Paid on Time' }}</td>
                 </tr>
             @empty
                 <tr><td colspan="6" style="text-align: center;">No payments in this period.</td></tr>

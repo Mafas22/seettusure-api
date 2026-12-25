@@ -230,9 +230,9 @@ class ContributionController extends Controller
             }
         }
 
-        $message = 'Contribution recorded and cryptographically verified.';
+        $message = 'Payment recorded and protected!';
         if ($result['late_fee_cents'] > 0) {
-            $message .= ' A late fee of Rs. ' . ($result['late_fee_cents'] / 100) . ' was applied.';
+            $message .= ' A late fee of Rs. ' . number_format($result['late_fee_cents'] / 100, 2) . ' was applied.';
         }
 
         return response()->json([

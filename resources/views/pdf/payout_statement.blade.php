@@ -28,11 +28,11 @@
     </div>
 
     <div class="box">
-        <strong>Member:</strong> {{ $member['name'] }} ({{ ucfirst($member['role']) }})<br>
+        <strong>Member:</strong> {{ $member['name'] }} ({{ $member['role'] === 'organizer' ? 'Organiser' : 'Member' }})<br>
         <strong>Participation Status:</strong> {{ ucfirst($member['participation_status']) }}<br>
-        <strong>Agreement Rules Version:</strong> Version {{ $settlement['agreement_version'] }} ({{ $settlement['penalty_percent'] }}% &mdash; {{ $settlement['policy_label'] }})<br>
+        <strong>Group Rules:</strong> Version {{ $settlement['agreement_version'] }} ({{ $settlement['penalty_percent'] }}% &mdash; {{ $settlement['policy_label'] }})<br>
         <strong>Group Term:</strong> {{ $settlement['term_start'] }} to {{ $settlement['term_end'] }} ({{ $settlement['duration_months'] }} {{ $settlement['period_unit'] }}s)<br>
-        <strong>Statement Type:</strong> {{ $settlement['status'] === 'ended' ? 'Final Settlement' : 'Projected End-of-Agreement Statement' }}
+        <strong>Statement Type:</strong> {{ $settlement['status'] === 'ended' ? 'Final End-of-Agreement Payout Statement' : 'Expected Payout Statement' }}
     </div>
 
     <h3>Payout Calculation Breakdown</h3>
@@ -75,7 +75,7 @@
                     <td>{{ $p['confirmed_at'] }}</td>
                     <td class="num">Rs. {{ number_format($p['amount_cents'] / 100, 2) }}</td>
                     <td class="num">Rs. {{ number_format($p['late_fee_cents'] / 100, 2) }}</td>
-                    <td>{{ ucfirst($p['status']) }}</td>
+                    <td>{{ $p['status'] === 'late' ? 'Paid Late' : 'Paid on Time' }}</td>
                 </tr>
             @empty
                 <tr>

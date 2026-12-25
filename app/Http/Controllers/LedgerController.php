@@ -137,8 +137,8 @@ class LedgerController extends Controller
                 'failed_count' => $failedCount,
                 'head_hash' => $expectedPrev,
                 'summary_note' => $allValid
-                    ? 'Server verified all ' . count($results) . ' ledger block(s).'
-                    : "Tampering detected on {$failedCount} block(s).",
+                    ? 'Online check verified all ' . count($results) . ' payment record(s) — no changes found.'
+                    : "Warning: {$failedCount} record(s) failed the safety check.",
                 'verified_at' => now(),
             ]);
         }
@@ -308,15 +308,15 @@ class LedgerController extends Controller
             if ((int) $member->id !== (int) $user->id) {
                 $member->appNotifications()->create([
                     'group_id' => $group->id,
-                    'title' => "Signed Ledger Checkpoint (Block #{$saved['sequence']})",
-                    'message' => "{$user->name} signed a ledger checkpoint for '{$group->name}' covering {$entryCount} block(s), pool Rs. "
-                        . number_format($totalCollectedCents / 100, 2) . ", hash {$shortHash}...",
+                    'title' => "Group Snapshot Saved (Receipt #{$saved['sequence']})",
+                    'message' => "{$user->name} saved a group snapshot for '{$group->name}' covering {$entryCount} record(s), total collected Rs. "
+                        . number_format($totalCollectedCents / 100, 2) . '.',
                 ]);
             }
         }
 
         return response()->json([
-            'message' => "Signed checkpoint recorded at Block #{$saved['sequence']} and shared with members.",
+            'message' => "Group snapshot saved and shared with members (Receipt #{$saved['sequence']}).",
             'data' => $saved,
         ], 201);
     }
@@ -377,14 +377,14 @@ class LedgerController extends Controller
             if ((int) $member->id !== (int) $user->id) {
                 $member->appNotifications()->create([
                     'group_id' => $group->id,
-                    'title' => "Ledger Correction Appended (Block #{$saved['sequence']})",
-                    'message' => "{$user->name} appended a signed correction referencing Block #{$target->sequence} in '{$group->name}': {$cleanReason}",
+                    'title' => "Organiser Note Added (Receipt #{$saved['sequence']})",
+                    'message' => "{$user->name} added a note referencing Receipt #{$target->sequence} in '{$group->name}': {$cleanReason}",
                 ]);
             }
         }
 
         return response()->json([
-            'message' => "Append-only correction recorded at Block #{$saved['sequence']}.",
+            'message' => "Organiser note saved (Receipt #{$saved['sequence']}).",
             'data' => $saved,
         ], 201);
     }
