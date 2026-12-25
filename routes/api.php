@@ -16,6 +16,7 @@ use App\Http\Controllers\KeyController;
 use App\Http\Controllers\LedgerController;
 use App\Http\Controllers\PenaltyController;
 use App\Http\Controllers\EarlyExitController;
+use App\Http\Controllers\PolicyEvaluationController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -77,6 +78,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups/{id}/early-exits/{exitId}/review', [EarlyExitController::class, 'review']);
     Route::post('/v1/groups/{id}/early-exits/{exitId}/cancel', [EarlyExitController::class, 'cancel']);
     Route::get('/v1/groups/{id}/early-exits/{exitId}/statement', [EarlyExitController::class, 'statementPdf']);
+
+    // Settlement Policy Evaluation Engine (RC2)
+    Route::get('/v1/groups/{id}/policy-evaluation', [PolicyEvaluationController::class, 'evaluate']);
+    Route::get('/v1/groups/{id}/policy-evaluation/pdf', [PolicyEvaluationController::class, 'summaryPdf']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);

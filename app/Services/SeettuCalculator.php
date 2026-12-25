@@ -911,4 +911,308 @@ class SeettuCalculator
             'breakdown' => $breakdown,
         ];
     }
+
+    // ---------- Research Contribution 2: Settlement Policy Evaluation Engine ----------
+
+    public function evaluatePolicies(Group $group, int $leavingMembers = 1): array
+    {
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+
+        $memberCount = max(2, $group->members->count());
+        $leaving = max(1, min($leavingMembers, $memberCount - 1));
+        $remaining = max(1, $memberCount - $leaving);
+
+        $duration = (int) $group->duration_months;
+        $periodCents = (int) $group->contribution_cents;
+        $expectedPerMember = $periodCents * $duration;
+        $totalPoolCents = $expectedPerMember * $memberCount;
+        $unit = $group->periodUnit();
+        $unitPlural = $unit . 's';
+
+        $currentPenaltyPolicy = $this->primaryPolicy($group);
+        $penaltyPct = $this->penaltyPercent($group);
+        $currentWalkoutPolicy = $this->walkoutPolicy($group);
+        $walkoutPct = $this->walkoutPenaltyPercent($group);
+        $currentWalkoutRefund = $this->walkoutRefund($group);
+        $agreementVersion = (int) ($group->agreement?->version ?? 1);
+
+        // --- 1. Compare Alternative Penalty Policies (Missing Final 2 Periods) ---
+        $missedPeriods = min(2, $duration);
+        $paidPeriodsMissTwo = max(0, $duration - $missedPeriods);
+        $paidMissTwoCents = $paidPeriodsMissTwo * $periodCents;
+        $unpaidMissTwoPerMember = $missedPeriods * $periodCents;
+        $totalShortfallMissTwo = $unpaidMissTwoPerMember * $leaving;
+
+        $penaltyPolicyMeta = [
+            'pct_unpaid' => [
+                'title' => "Percentage of Unpaid ({$penaltyPct}%)",
+                'short_desc' => "Charges {$penaltyPct}% of the missed periods only.",
+                'pros' => [
+                    'Proportional to what was actually missed — fair for small shortfalls.',
+                    'Easy for members to understand and calculate.',
+                    'Encourages members to pay as many periods as possible.',
+                ],
+                'cons' => [
+                    'Recovers only a small portion of the unpaid pool shortfall.',
+                    'May not strongly discourage members from skipping the final two periods.',
+                ],
+            ],
+            'pct_total' => [
+                'title' => "Percentage of Full Seettu ({$penaltyPct}%)",
+                'short_desc' => "Charges {$penaltyPct}% of the member's full agreed total.",
+                'pros' => [
+                    'Stronger deterrent against missing the final two periods.',
+                    'Recovers a larger share of the group shortfall for pool stability.',
+                ],
+                'cons' => [
+                    'Same penalty whether a member misses 1 period or 2 periods.',
+                    'Can feel harsh if a member faces a sudden genuine hardship near the end.',
+                ],
+            ],
+            'flat_one_month' => [
+                'title' => "Flat Fee: One {$group->periodLabel()}'s Payment",
+                'short_desc' => "Deducts one full {$unit}'s contribution (Rs. " . number_format($periodCents / 100, 2) . ").",
+                'pros' => [
+                    'Very clear and predictable — every member knows the exact rupee penalty upfront.',
+                    'Strongest shortfall recovery among standard penalty policies.',
+                ],
+                'cons' => [
+                    'Higher financial loss for the member who misses the final periods.',
+                    'Less flexible when the unpaid amount is smaller than one full period.',
+                ],
+            ],
+        ];
+
+        $penaltyComparisons = [];
+        foreach (array_keys(self::POLICIES) as $policyKey) {
+            $e = $this->evaluate($paidMissTwoCents, 0, $expectedPerMember, $periodCents, $penaltyPct, $policyKey, true, true);
+            $penaltyPerLeaver = $e['penalty'];
+            $payoutPerLeaver = $e['payout'];
+            $totalRecovered = $penaltyPerLeaver * $leaving;
+            $netShortfall = max(0, $totalShortfallMissTwo - $totalRecovered);
+            $recoveryPct = $totalShortfallMissTwo > 0 ? round(($totalRecovered / $totalShortfallMissTwo) * 100, 1) : 0.0;
+            $lossPctOfPaid = $paidMissTwoCents > 0 ? round(($penaltyPerLeaver / $paidMissTwoCents) * 100, 1) : 0.0;
+            $impactPerRemaining = (int) round($netShortfall / $remaining);
+
+            // Balanced fairness score: rewards shortfall recovery while penalising overly harsh >35% loss of paid money
+            $protectionScore = min(100, 45 + ($recoveryPct * 0.55));
+            $leaverFairness = max(20, 100 - ($lossPctOfPaid * 1.4));
+            $fairnessScore = (int) round(($protectionScore * 0.55) + ($leaverFairness * 0.45));
+
+            $fairnessLabel = $fairnessScore >= 78
+                ? 'Balanced & Fair'
+                : ($recoveryPct >= 40 ? 'Strong Group Protection' : 'Gentle on Members');
+
+            $fairnessExplanation = "Remaining {$remaining} member(s) keep 100% of their own savings safe because payouts happen at agreement end. "
+                . "This policy recovers {$recoveryPct}% of the missed shortfall (Rs. " . number_format($totalRecovered / 100, 2)
+                . "), while the defaulting member loses {$lossPctOfPaid}% of what they paid (Rs. " . number_format($penaltyPerLeaver / 100, 2) . ").";
+
+            $meta = $penaltyPolicyMeta[$policyKey];
+            $penaltyComparisons[] = [
+                'policy' => $policyKey,
+                'title' => $meta['title'],
+                'short_desc' => $meta['short_desc'],
+                'is_current' => $policyKey === $currentPenaltyPolicy,
+                'unpaid_shortfall_cents' => $totalShortfallMissTwo,
+                'recovered_cents' => $totalRecovered,
+                'net_shortfall_cents' => $netShortfall,
+                'recovery_percent' => $recoveryPct,
+                'leaving_member_paid_cents' => $paidMissTwoCents,
+                'leaving_member_penalty_cents' => $penaltyPerLeaver,
+                'leaving_member_payout_cents' => $payoutPerLeaver,
+                'leaving_member_loss_cents' => $penaltyPerLeaver,
+                'leaving_member_loss_percent' => $lossPctOfPaid,
+                'remaining_members_count' => $remaining,
+                'remaining_member_payout_protected' => true,
+                'pool_impact_per_remaining_cents' => $impactPerRemaining,
+                'fairness_score' => $fairnessScore,
+                'fairness_label' => $fairnessLabel,
+                'fairness_explanation' => $fairnessExplanation,
+                'pros' => $meta['pros'],
+                'cons' => $meta['cons'],
+            ];
+        }
+
+        // --- 2. Compare Alternative Walk-Out Settlement Policies (Leaving Halfway) ---
+        $halfPeriods = max(1, (int) floor($duration / 2));
+        $paidHalfCents = $halfPeriods * $periodCents;
+        $unpaidHalfPerMember = max(0, $expectedPerMember - $paidHalfCents);
+        $totalShortfallWalkout = $unpaidHalfPerMember * $leaving;
+
+        $walkoutOptions = [
+            [
+                'key' => 'refund_pct_unpaid',
+                'policy' => 'pct_unpaid',
+                'refund' => true,
+                'title' => "Refund Minus {$walkoutPct}% of Unpaid",
+                'short_desc' => "Keeps paid money in the pool until agreement end, then refunds paid amount minus {$walkoutPct}% of unpaid balance.",
+                'is_current' => $currentWalkoutRefund && $currentWalkoutPolicy === 'pct_unpaid',
+                'pros' => [
+                    'Fair to members who genuinely need to leave halfway — most of their savings are returned at term end.',
+                    'Money stays in the group until the end so remaining members face no sudden cash drain.',
+                ],
+                'cons' => [
+                    'Lower penalty means less financial cushion if multiple members walk out.',
+                    'Smaller deterrent against leaving halfway.',
+                ],
+            ],
+            [
+                'key' => 'refund_pct_total',
+                'policy' => 'pct_total',
+                'refund' => true,
+                'title' => "Refund Minus {$walkoutPct}% of Full Total",
+                'short_desc' => "Holds paid money until agreement end, then deducts {$walkoutPct}% of the full agreed Seettu total.",
+                'is_current' => $currentWalkoutRefund && $currentWalkoutPolicy === 'pct_total',
+                'pros' => [
+                    'Balanced middle ground: stronger deterrent than unpaid-only penalty while still returning most savings.',
+                    'Predictable penalty size regardless of which period the member exits.',
+                ],
+                'cons' => [
+                    'Can be a noticeable deduction if a member exits very early after only 1–2 payments.',
+                ],
+            ],
+            [
+                'key' => 'refund_flat_one',
+                'policy' => 'flat_one_month',
+                'refund' => true,
+                'title' => "Refund Minus 1 {$group->periodLabel()}'s Payment",
+                'short_desc' => "Holds paid money until agreement end, then deducts one full {$unit}'s contribution.",
+                'is_current' => $currentWalkoutRefund && $currentWalkoutPolicy === 'flat_one_month',
+                'pros' => [
+                    'Simple fixed rupee fee that every member understands immediately.',
+                    'Strong pool protection while still returning the rest of the leaving member\'s savings at term end.',
+                ],
+                'cons' => [
+                    'Feels heavier for members who leave very early compared to those who leave later.',
+                ],
+            ],
+            [
+                'key' => 'forfeit_all',
+                'policy' => $currentWalkoutPolicy,
+                'refund' => false,
+                'title' => 'Keep All Paid Money in Group (No Refund)',
+                'short_desc' => 'All contributions already paid stay permanently inside the group pool with Rs. 0.00 refunded.',
+                'is_current' => ! $currentWalkoutRefund,
+                'pros' => [
+                    'Maximum possible deterrent against walking out halfway.',
+                    'Strongest financial buffer for remaining members in the group pool.',
+                ],
+                'cons' => [
+                    'Leaving member loses 100% of their contributed savings.',
+                    'Can feel overly harsh and cause disputes if a member leaves due to an emergency.',
+                ],
+            ],
+        ];
+
+        $walkoutComparisons = [];
+        foreach ($walkoutOptions as $opt) {
+            $e = $this->evaluate($paidHalfCents, 0, $expectedPerMember, $periodCents, $walkoutPct, $opt['policy'], true, $opt['refund']);
+            $payoutPerLeaver = $e['payout'];
+            $retainedPerLeaver = max(0, $paidHalfCents - $payoutPerLeaver);
+            $totalRetained = $retainedPerLeaver * $leaving;
+            $netShortfall = max(0, $totalShortfallWalkout - $totalRetained);
+            $recoveryPct = $totalShortfallWalkout > 0 ? round(($totalRetained / $totalShortfallWalkout) * 100, 1) : 0.0;
+            $lossPctOfPaid = $paidHalfCents > 0 ? round(($retainedPerLeaver / $paidHalfCents) * 100, 1) : 0.0;
+            $impactPerRemaining = (int) round($netShortfall / $remaining);
+
+            if (! $opt['refund']) {
+                $fairnessScore = 62;
+                $fairnessLabel = 'Strict (Favours Group)';
+            } else {
+                $protectionScore = min(100, 45 + ($recoveryPct * 0.55));
+                $leaverFairness = max(25, 100 - ($lossPctOfPaid * 1.1));
+                $fairnessScore = (int) round(($protectionScore * 0.5) + ($leaverFairness * 0.5));
+                $fairnessLabel = $fairnessScore >= 76 ? 'Balanced & Fair' : 'Protects Group';
+            }
+
+            $fairnessExplanation = ! $opt['refund']
+                ? "Remaining {$remaining} member(s) gain a Rs. " . number_format($totalRetained / 100, 2) . " pool buffer, but the leaving member loses 100% of the Rs. " . number_format($paidHalfCents / 100, 2) . " they paid."
+                : "All Rs. " . number_format(($paidHalfCents * $leaving) / 100, 2) . " stays inside the group until agreement end. The group keeps Rs. " . number_format($totalRetained / 100, 2) . " ({$recoveryPct}% of shortfall), and the leaving member gets back Rs. " . number_format($payoutPerLeaver / 100, 2) . " (a {$lossPctOfPaid}% loss).";
+
+            $walkoutComparisons[] = [
+                'key' => $opt['key'],
+                'policy' => $opt['policy'],
+                'refund' => $opt['refund'],
+                'title' => $opt['title'],
+                'short_desc' => $opt['short_desc'],
+                'is_current' => $opt['is_current'],
+                'unpaid_shortfall_cents' => $totalShortfallWalkout,
+                'retained_in_group_cents' => $totalRetained,
+                'net_shortfall_cents' => $netShortfall,
+                'recovery_percent' => $recoveryPct,
+                'leaving_member_paid_cents' => $paidHalfCents,
+                'leaving_member_penalty_cents' => $retainedPerLeaver,
+                'leaving_member_payout_cents' => $payoutPerLeaver,
+                'leaving_member_loss_cents' => $retainedPerLeaver,
+                'leaving_member_loss_percent' => $lossPctOfPaid,
+                'remaining_members_count' => $remaining,
+                'remaining_member_payout_protected' => true,
+                'pool_impact_per_remaining_cents' => $impactPerRemaining,
+                'fairness_score' => $fairnessScore,
+                'fairness_label' => $fairnessLabel,
+                'fairness_explanation' => $fairnessExplanation,
+                'pros' => $opt['pros'],
+                'cons' => $opt['cons'],
+            ];
+        }
+
+        // --- 3. Generate Comparative Evaluation Summary ---
+        $bestPenalty = collect($penaltyComparisons)->sortByDesc('fairness_score')->first();
+        $bestWalkout = collect($walkoutComparisons)->sortByDesc('fairness_score')->first();
+        $strongestProtection = collect($walkoutComparisons)->sortByDesc('recovery_percent')->first();
+        $gentlestWalkout = collect($walkoutComparisons)->sortBy('leaving_member_loss_cents')->first();
+
+        $currentPenaltyRow = collect($penaltyComparisons)->firstWhere('is_current', true) ?? $penaltyComparisons[0];
+        $currentWalkoutRow = collect($walkoutComparisons)->firstWhere('is_current', true) ?? $walkoutComparisons[0];
+
+        $takeaways = [
+            "Because payouts happen only at the end of the agreement, remaining members' own contributions are always 100% protected under every policy.",
+            "If {$leaving} member(s) miss the final {$missedPeriods} {$unitPlural}, the gross unpaid shortfall is Rs. " . number_format($totalShortfallMissTwo / 100, 2) . ". Your current rule ({$currentPenaltyRow['title']}) recovers Rs. " . number_format($currentPenaltyRow['recovered_cents'] / 100, 2) . " ({$currentPenaltyRow['recovery_percent']}%).",
+            "If {$leaving} member(s) walk out halfway (after {$halfPeriods} of {$duration} {$unitPlural}), the unpaid shortfall is Rs. " . number_format($totalShortfallWalkout / 100, 2) . ". Your current walk-out rule ({$currentWalkoutRow['title']}) keeps Rs. " . number_format($currentWalkoutRow['retained_in_group_cents'] / 100, 2) . " in the group pool.",
+            "For the best balance between fairness to leaving members and group stability, '{$bestWalkout['title']}' scores {$bestWalkout['fairness_score']}/100.",
+        ];
+
+        return [
+            'group_id' => (int) $group->id,
+            'group_name' => $group->name,
+            'agreement_version' => $agreementVersion,
+            'period_unit' => $unit,
+            'period_label' => $group->periodLabel(),
+            'duration_periods' => $duration,
+            'period_amount_cents' => $periodCents,
+            'expected_per_member_cents' => $expectedPerMember,
+            'total_pool_cents' => $totalPoolCents,
+            'member_count' => $memberCount,
+            'leaving_members' => $leaving,
+            'remaining_members' => $remaining,
+            'halfway_periods' => $halfPeriods,
+            'penalty_policies' => $penaltyComparisons,
+            'walkout_policies' => $walkoutComparisons,
+            'comparative_summary' => [
+                'current_penalty_policy' => $currentPenaltyRow['title'],
+                'current_walkout_policy' => $currentWalkoutRow['title'],
+                'most_balanced_penalty' => [
+                    'title' => $bestPenalty['title'],
+                    'score' => $bestPenalty['fairness_score'],
+                    'reason' => $bestPenalty['fairness_explanation'],
+                ],
+                'most_balanced_walkout' => [
+                    'title' => $bestWalkout['title'],
+                    'score' => $bestWalkout['fairness_score'],
+                    'reason' => $bestWalkout['fairness_explanation'],
+                ],
+                'strongest_group_protection' => [
+                    'title' => $strongestProtection['title'],
+                    'recovery_percent' => $strongestProtection['recovery_percent'],
+                    'reason' => "Keeps Rs. " . number_format($strongestProtection['retained_in_group_cents'] / 100, 2) . " inside the group pool ({$strongestProtection['recovery_percent']}% of shortfall).",
+                ],
+                'gentlest_on_leavers' => [
+                    'title' => $gentlestWalkout['title'],
+                    'loss_percent' => $gentlestWalkout['leaving_member_loss_percent'],
+                    'reason' => "Returns Rs. " . number_format($gentlestWalkout['leaving_member_payout_cents'] / 100, 2) . " at agreement end (only {$gentlestWalkout['leaving_member_loss_percent']}% loss).",
+                ],
+                'key_takeaways' => $takeaways,
+            ],
+        ];
+    }
 }
