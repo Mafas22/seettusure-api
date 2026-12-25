@@ -67,6 +67,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);
+    Route::post('/v1/groups/{id}/settle/snapshot', [SettlementController::class, 'saveSnapshot']);
+    Route::get('/v1/groups/{id}/settle/history', [SettlementController::class, 'history']);
+    Route::get('/v1/groups/{id}/settle/statement/{memberId}', [SettlementController::class, 'statementPdf']);
     Route::post('/v1/groups/{id}/simulate', [SimulationController::class, 'simulate']);
 
     // PDF Report Routes

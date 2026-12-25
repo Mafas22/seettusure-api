@@ -192,45 +192,132 @@ class SeettuCalculator
         $time = $this->timeState($group, $now);
         $policy = $this->primaryPolicy($group);
         $pct = $this->penaltyPercent($group);
+        $walkoutRefund = $this->walkoutRefund($group);
+        $walkoutPct = $this->walkoutPenaltyPercent($group);
+        $walkoutPolicy = $this->walkoutPolicy($group);
+        $releaseDays = (int) data_get($group->agreement, 'payout_rules.payout_release_days', 3);
+        $releaseDate = Carbon::parse($time['end'])->addDays($releaseDays)->toDateString();
+        $duration = (int) $group->duration_months;
+        $unit = $group->periodUnit();
 
         $rows = [];
+        $totalExpected = 0;
+        $totalPaid = 0;
+        $totalLateFees = 0;
+        $totalPenalties = 0;
+        $totalPayout = 0;
+
         foreach ($group->members as $member) {
             $f = $this->facts($group, $member->id);
+            $pStatus = $member->pivot->participation_status ?? 'active';
+            $isExited = in_array($pStatus, ['exited', 'defaulted'], true);
 
-            // Active group: projection assuming the member finishes. Ended group: what really happened.
-            $paidForCalc = $time['ended'] ? $f['paid'] : $f['expected'];
-            $e = $this->evaluate($paidForCalc, $f['late'], $f['expected'], $f['monthly'], $pct, $policy, $time['ended']);
+            if ($isExited) {
+                // Exited/defaulted member: evaluated on actual completed contributions under walk-out rules (still paid at end of term!)
+                $e = $this->evaluate($f['paid'], $f['late'], $f['expected'], $f['monthly'], $walkoutPct, $walkoutPolicy, true, $walkoutRefund);
+                $basisNote = $walkoutRefund
+                    ? 'Early exit — refund of paid contributions minus penalty, released at agreement end.'
+                    : 'Early exit — paid contributions forfeited under group rules.';
+            } else {
+                // Active group: projection assuming the member finishes. Ended group: actual completed contributions.
+                $paidForCalc = $time['ended'] ? $f['paid'] : $f['expected'];
+                $e = $this->evaluate($paidForCalc, $f['late'], $f['expected'], $f['monthly'], $pct, $policy, $time['ended']);
+                $basisNote = $time['ended']
+                    ? 'Final end-of-agreement payout based on completed payments.'
+                    : 'Expected payout at agreement end if all remaining payments are completed.';
+            }
+
+            $unpaidCents = max(0, $f['expected'] - $f['paid']);
+            $remainingPeriods = max(0, $duration - $f['paid_months']);
+
+            $breakdown = [
+                [
+                    'label' => "Agreed total ({$duration} {$unit}s)",
+                    'amount_cents' => $f['expected'],
+                    'type' => 'info',
+                ],
+                [
+                    'label' => "Completed payments ({$f['paid_months']} of {$duration} {$unit}s)",
+                    'amount_cents' => $f['paid'],
+                    'type' => 'credit',
+                ],
+                [
+                    'label' => "Remaining unpaid ({$remainingPeriods} {$unit}s)",
+                    'amount_cents' => $unpaidCents,
+                    'type' => $unpaidCents > 0 ? 'warning' : 'info',
+                ],
+                [
+                    'label' => 'Late fees deducted',
+                    'amount_cents' => -$f['late'],
+                    'type' => $f['late'] > 0 ? 'debit' : 'info',
+                ],
+                [
+                    'label' => $isExited
+                        ? "Early-exit penalty ({$walkoutPct}%)"
+                        : "Agreement penalty ({$pct}%)",
+                    'amount_cents' => -$e['penalty'],
+                    'type' => $e['penalty'] > 0 ? 'debit' : 'info',
+                ],
+                [
+                    'label' => 'Final payout (released at end of agreement)',
+                    'amount_cents' => $e['payout'],
+                    'type' => 'total',
+                ],
+            ];
+
+            $totalExpected += $f['expected'];
+            $totalPaid += $f['paid'];
+            $totalLateFees += $f['late'];
+            $totalPenalties += $e['penalty'];
+            $totalPayout += $e['payout'];
 
             $rows[] = [
                 'user_id' => $member->id,
                 'name' => $member->name,
                 'role' => $member->pivot->role ?? 'member',
-                'participation_status' => $member->pivot->participation_status ?? 'active',
+                'participation_status' => $pStatus,
+                'paid_periods' => $f['paid_months'],
+                'remaining_periods' => $remainingPeriods,
                 'expected_cents' => $f['expected'],
                 'paid_cents' => $f['paid'],
                 'late_fees_cents' => $f['late'],
-                'unpaid_cents' => max(0, $f['expected'] - $f['paid']),
+                'unpaid_cents' => $unpaidCents,
                 'penalty_cents' => $e['penalty'],
                 'final_payout_cents' => $e['payout'],
+                'payout_release_date' => $releaseDate,
+                'basis_note' => $basisNote,
+                'breakdown' => $breakdown,
             ];
         }
 
         return [
+            'group_id' => (int) $group->id,
             'group_name' => $group->name,
             'frequency' => $group->frequency ?? 'monthly',
-            'period_unit' => $group->periodUnit(),
-            'duration_months' => (int) $group->duration_months,
+            'period_unit' => $unit,
+            'duration_months' => $duration,
             'monthly_cents' => (int) $group->contribution_cents,
             'status' => $time['ended'] ? 'ended' : ($group->status ?? 'active'),
+            'no_early_payouts' => true,
             'current_period' => $time['current_period'],
             'term_start' => $time['start'],
             'term_end' => $time['end'],
+            'payout_release_days' => $releaseDays,
+            'payout_release_date' => $releaseDate,
             'agreement_version' => (int) ($group->agreement?->version ?? 1),
             'grace_days' => $this->graceDays($group),
             'late_fee_percent' => $this->lateFeePercent($group),
-            'walkout_refund' => $this->walkoutRefund($group),
+            'walkout_refund' => $walkoutRefund,
             'penalty_percent' => $pct,
             'penalty_policy' => $policy,
+            'policy_label' => self::POLICIES[$policy]['label'],
+            'totals' => [
+                'expected_cents' => $totalExpected,
+                'paid_cents' => $totalPaid,
+                'late_fees_cents' => $totalLateFees,
+                'penalties_cents' => $totalPenalties,
+                'payout_cents' => $totalPayout,
+            ],
             'settlements' => $rows,
         ];
     }
