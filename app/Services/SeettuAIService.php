@@ -186,6 +186,50 @@ class SeettuAIService
 
         $messages[] = ['role' => 'user', 'content' => $newMessage];
 
+        // 1. Try Google Gemini if GEMINI_API_KEY is configured (no Cloudflare 403 blocks, great Tamil/Sinhala/Singlish/Thanglish)
+        $geminiKey = trim((string) (config('services.gemini.key') ?: env('GEMINI_API_KEY', '')));
+        if ($geminiKey !== '') {
+            $geminiModel = trim((string) config('services.gemini.model', 'gemini-2.5-flash'));
+            $geminiContents = [];
+            foreach (array_slice($history, -12) as $msg) {
+                $geminiContents[] = [
+                    'role' => ($msg['role'] ?? 'user') === 'assistant' ? 'model' : 'user',
+                    'parts' => [['text' => (string) ($msg['content'] ?? '')]],
+                ];
+            }
+            $geminiContents[] = [
+                'role' => 'user',
+                'parts' => [['text' => $newMessage]],
+            ];
+
+            try {
+                $gRes = Http::timeout(45)
+                    ->withoutVerifying()
+                    ->withHeaders(['Content-Type' => 'application/json'])
+                    ->post("https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent?key={$geminiKey}", [
+                        'systemInstruction' => [
+                            'parts' => [['text' => $systemPrompt]],
+                        ],
+                        'contents' => $geminiContents,
+                        'generationConfig' => [
+                            'temperature' => 0.5,
+                        ],
+                    ]);
+
+                if ($gRes->successful()) {
+                    $gText = trim((string) data_get($gRes->json(), 'candidates.0.content.parts.0.text', ''));
+                    if ($gText !== '') {
+                        return $gText;
+                    }
+                } else {
+                    Log::warning("SeettuAI Gemini ({$geminiModel}) HTTP {$gRes->status()}: " . substr($gRes->body(), 0, 300));
+                }
+            } catch (Throwable $e) {
+                Log::warning("SeettuAI Gemini exception: " . $e->getMessage());
+            }
+        }
+
+        // 2. Try Groq API (with browser-like User-Agent to avoid WAF false positives)
         $apiKey = trim((string) (config('services.groq.key') ?: env('GROQ_API_KEY', '')));
         if ($apiKey !== '') {
             $preferred = trim((string) config('services.groq.model', 'llama-3.3-70b-versatile'));
@@ -203,6 +247,7 @@ class SeettuAIService
                         ->withHeaders([
                             'Authorization' => 'Bearer ' . $apiKey,
                             'Content-Type' => 'application/json',
+                            'User-Agent' => 'SeettuSureApp/1.0',
                         ])
                         ->post('https://api.groq.com/openai/v1/chat/completions', [
                             'model' => $model,
@@ -223,7 +268,7 @@ class SeettuAIService
                 }
             }
         } else {
-            Log::warning('SeettuAI: GROQ_API_KEY is empty or missing in .env');
+            Log::warning('SeettuAI: Neither GEMINI_API_KEY nor GROQ_API_KEY is configured in .env');
         }
 
         // Smart Calculation-Engine fallback if Groq is unreachable
