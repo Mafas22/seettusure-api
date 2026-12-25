@@ -135,8 +135,11 @@ Route::middleware('auth:sanctum')->group(function () {
     // AI Financial Report Explainer (Feature 20)
     Route::post('/v1/groups/{id}/reports/explain', [ReportExplainerController::class, 'explain']);
 
-    // Notification Routes
+    // Notification Centre, Preferences & Payment Reminders Routes (Features 21–23)
     Route::get('/v1/notifications', [NotificationController::class, 'index']);
+    Route::post('/v1/notifications/read-all', [NotificationController::class, 'markAllAsRead']);
     Route::post('/v1/notifications/{id}/read', [NotificationController::class, 'markAsRead']);
+    Route::put('/v1/notifications/preferences', [NotificationController::class, 'updatePreferences']);
+    Route::post('/v1/notifications/run-reminders', [NotificationController::class, 'runReminders']);
     Route::post('/v1/notifications/token', [NotificationController::class, 'updateToken']);
 });
