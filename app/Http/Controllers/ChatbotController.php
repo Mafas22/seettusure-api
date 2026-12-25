@@ -56,11 +56,15 @@ class ChatbotController extends Controller
 
             return response()->json([
                 'reply' => $reply,
-                'conversation_id' => $conversation->id
+                'conversation_id' => $conversation->id,
+                'is_organizer' => $group->isOrganizedBy($request->user()->id),
             ]);
 
         } catch (Exception $e) {
-            return response()->json(['reply' => 'System Error: ' . $e->getMessage()], 200);
+            \Log::error('Seettu AI chat error: ' . $e->getMessage());
+            return response()->json([
+                'reply' => 'Sorry, Seettu AI is temporarily busy. Please try asking again in a moment.',
+            ], 200);
         }
     }
 

@@ -127,8 +127,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups/{id}/automated-reports/generate', [ScheduledReportController::class, 'generate']);
     Route::get('/v1/groups/{id}/automated-reports/pdf', [ScheduledReportController::class, 'pdf']);
 
-    // AI Chatbot Route
+    // AI Chatbot Routes
     Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat']);
+    Route::get('/v1/groups/{id}/chat/history', [ChatbotController::class, 'getHistory']);
 
     // Notification Routes
     Route::get('/v1/notifications', [NotificationController::class, 'index']);
