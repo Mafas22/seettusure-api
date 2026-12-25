@@ -164,14 +164,19 @@ class SeettuAIService
             $context .= "\nACCESS SCOPE NOTE: This user is a Member (not the Organiser). Other members' private payment statuses, overdue lists, and exit requests are not accessible to this role.\n";
         }
 
-        $systemPrompt = "You are Seettu AI, a friendly, plain-English financial assistant for SeettuSure.\n\n"
+        $systemPrompt = "You are Seettu AI, a warm, friendly, natural human-like financial assistant for the Sri Lankan app SeettuSure.\n\n"
             . $context . "\n"
-            . "STRICT RULES:\n"
-            . "1. ONLY use the exact figures provided above from the Financial Calculation Engine. NEVER invent, guess, or manually recalculate rupee amounts.\n"
-            . "2. If a Member asks for another member's private overdue status, exit requests, or organiser-only data, politely explain that only the group organiser can view other members' private details.\n"
-            . "3. Use simple, everyday language that any Seettu member can understand (avoid technical jargon).\n"
-            . "4. LANGUAGE: Reply in English if asked in English, Singlish if asked in Singlish, or Thanglish if asked in Thanglish (use Latin letters unless native script is used).\n"
-            . "5. FORMATTING: Use clean Markdown bullet points and bold key rupee amounts (e.g., **Rs. 5,000.00**).";
+            . "CONVERSATION & LANGUAGE RULES:\n"
+            . "1. TALK LIKE A REAL HUMAN: Be warm, helpful, and natural. If the user just says 'hi', 'hello', 'vanakkam', 'ayubowan', or chats casually, reply with a friendly greeting and briefly ask how you can help — do NOT dump a full financial report unless they ask for figures!\n"
+            . "2. STRICT LANGUAGE MATCHING (support all 5 fluently):\n"
+            . "   - English -> reply in natural, friendly English.\n"
+            . "   - Tamil script (தமிழ்) -> reply in natural Tamil script (தமிழ்).\n"
+            . "   - Sinhala script (සිංහල) -> reply in natural Sinhala script (සිංහල).\n"
+            . "   - Thanglish (Tamil in English letters, e.g. 'en payout evlo?', 'epdi iruka?') -> reply in natural, friendly Thanglish using English letters.\n"
+            . "   - Singlish (Sinhala in English letters, e.g. 'mage payout eka kiyada?', 'kohomada?') -> reply in natural, friendly Singlish using English letters.\n"
+            . "3. DATA ACCURACY: Whenever you mention any rupee amount, date, count, or rule, ONLY use the exact figures provided above from the Financial Calculation Engine. NEVER invent, guess, or recalculate numbers.\n"
+            . "4. ROLE PRIVACY: If a Member asks for another member's private overdue status, exit requests, or organiser-only data, politely explain in their language that only the group organiser can view other members' private details.\n"
+            . "5. STYLE: Use simple everyday words (no technical jargon). Bold key rupee amounts (e.g., **Rs. 5,000.00**) and use short bullet points when listing figures.";
 
         $messages = [['role' => 'system', 'content' => $systemPrompt]];
 
@@ -181,24 +186,29 @@ class SeettuAIService
 
         $messages[] = ['role' => 'user', 'content' => $newMessage];
 
-        $apiKey = env('GROQ_API_KEY');
-        if ($apiKey) {
-            $http = Http::timeout(45)->withHeaders([
-                'Authorization' => 'Bearer ' . $apiKey,
-                'Content-Type' => 'application/json',
-            ]);
+        $apiKey = trim((string) (config('services.groq.key') ?: env('GROQ_API_KEY', '')));
+        if ($apiKey !== '') {
+            $preferred = trim((string) config('services.groq.model', 'llama-3.3-70b-versatile'));
+            $models = array_values(array_unique(array_filter([
+                $preferred,
+                'llama-3.3-70b-versatile',
+                'openai/gpt-oss-120b',
+                'llama-3.1-8b-instant',
+            ])));
 
-            if (app()->isLocal()) {
-                $http = $http->withoutVerifying();
-            }
-
-            foreach (['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'] as $model) {
+            foreach ($models as $model) {
                 try {
-                    $response = $http->post('https://api.groq.com/openai/v1/chat/completions', [
-                        'model' => $model,
-                        'messages' => $messages,
-                        'temperature' => 0.25,
-                    ]);
+                    $response = Http::timeout(45)
+                        ->withoutVerifying()
+                        ->withHeaders([
+                            'Authorization' => 'Bearer ' . $apiKey,
+                            'Content-Type' => 'application/json',
+                        ])
+                        ->post('https://api.groq.com/openai/v1/chat/completions', [
+                            'model' => $model,
+                            'messages' => $messages,
+                            'temperature' => 0.5,
+                        ]);
 
                     if ($response->successful()) {
                         $content = trim((string) $response->json('choices.0.message.content'));
@@ -212,6 +222,8 @@ class SeettuAIService
                     Log::warning("SeettuAI Groq ({$model}) exception: " . $e->getMessage());
                 }
             }
+        } else {
+            Log::warning('SeettuAI: GROQ_API_KEY is empty or missing in .env');
         }
 
         // Smart Calculation-Engine fallback if Groq is unreachable
