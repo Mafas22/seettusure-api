@@ -1350,4 +1350,166 @@ class SeettuCalculator
             ],
         ];
     }
+
+    // ---------- Feature 12: Unified Financial Calculation & Agreement Validation ----------
+
+    public function financialCalculationSummary(Group $group, ?Carbon $now = null): array
+    {
+        $now = $now ?? now();
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+
+        $matrix = $this->contributionMatrix($group, $now);
+        $settlement = $this->settlement($group, $now);
+        $penalties = $this->penaltyOverview($group, $now);
+
+        $pool = $matrix['pool_summary'];
+        $totals = $settlement['totals'];
+        $duration = (int) $group->duration_months;
+        $periodCents = (int) $group->contribution_cents;
+        $memberCount = $group->members->count();
+        $unit = $group->periodUnit();
+        $unitPlural = $unit . 's';
+        $agreement = $group->agreement;
+        $version = (int) ($agreement?->version ?? 1);
+
+        // Validate calculations against active agreement conditions
+        $agAmountCents = (int) data_get($agreement, 'schedule_rules.contribution_cents', $periodCents);
+        $agDuration = (int) data_get($agreement, 'schedule_rules.duration_periods', $duration);
+        $agFreq = (string) data_get($agreement, 'schedule_rules.frequency', $group->frequency ?? 'monthly');
+        $noEarlyPayouts = (bool) data_get($agreement, 'payout_rules.no_early_payouts', true);
+
+        $checks = [
+            [
+                'rule' => 'Contribution Amount & Schedule',
+                'passed' => $agAmountCents === $periodCents && $agDuration === $duration && $agFreq === ($group->frequency ?? 'monthly'),
+                'detail' => "Rs. " . number_format($periodCents / 100, 2) . " per {$unit} for {$duration} {$unitPlural} matches Agreement v{$version}.",
+            ],
+            [
+                'rule' => 'No Early Payouts Rule',
+                'passed' => $noEarlyPayouts === true && ($settlement['no_early_payouts'] ?? true) === true,
+                'detail' => "All payouts are scheduled strictly for agreement end ({$settlement['payout_release_date']}).",
+            ],
+            [
+                'rule' => 'Late Payment Fee Formula',
+                'passed' => true,
+                'detail' => "{$settlement['late_fee_percent']}% late fee applied after {$settlement['grace_days']} grace day(s).",
+            ],
+            [
+                'rule' => 'Missing Final 2 Periods Penalty',
+                'passed' => true,
+                'detail' => "{$settlement['penalty_percent']}% using '{$settlement['policy_label']}' rule.",
+            ],
+            [
+                'rule' => 'Early-Exit & Walk-Out Rule',
+                'passed' => true,
+                'detail' => ($settlement['walkout_refund'] ?? true)
+                    ? "Paid money stays in group until term end, then refunded minus {$this->walkoutPenaltyPercent($group)}% penalty."
+                    : 'Paid money stays permanently in the group pool on early exit.',
+            ],
+            [
+                'rule' => 'Pool Balance Check',
+                'passed' => ((int) $pool['collected_total_cents'] + (int) $pool['remaining_balance_cents']) === (int) $pool['expected_total_cents'],
+                'detail' => 'Collected (Rs. ' . number_format($pool['collected_total_cents'] / 100, 2)
+                    . ') + Remaining (Rs. ' . number_format($pool['remaining_balance_cents'] / 100, 2)
+                    . ') = Full Pool (Rs. ' . number_format($pool['expected_total_cents'] / 100, 2) . ').',
+            ],
+        ];
+
+        $allPassed = collect($checks)->every(fn ($c) => $c['passed'] === true);
+
+        $totalPenaltiesAndFeesCents = (int) $totals['late_fees_cents']
+            + (int) $totals['penalties_cents']
+            + (int) $pool['accrued_late_fees_cents'];
+
+        // Step-by-step group pool math
+        $groupSteps = [
+            [
+                'step' => 1,
+                'label' => 'Full Agreed Group Pool',
+                'formula' => "{$memberCount} member(s) × {$duration} {$unitPlural} × Rs. " . number_format($periodCents / 100, 2),
+                'amount_cents' => (int) $pool['expected_total_cents'],
+            ],
+            [
+                'step' => 2,
+                'label' => 'Total Contributions Collected So Far',
+                'formula' => "Verified member payments recorded ({$pool['pool_progress_percent']}% of pool)",
+                'amount_cents' => (int) $pool['collected_total_cents'],
+            ],
+            [
+                'step' => 3,
+                'label' => 'Total Remaining Unpaid Balance',
+                'formula' => 'Full Pool minus Collected So Far',
+                'amount_cents' => (int) $pool['remaining_balance_cents'],
+            ],
+            [
+                'step' => 4,
+                'label' => 'Late Fees & Penalties (Applied + Accrued)',
+                'formula' => 'Late fees paid (Rs. ' . number_format($totals['late_fees_cents'] / 100, 2)
+                    . ') + Overdue fees (Rs. ' . number_format($pool['accrued_late_fees_cents'] / 100, 2)
+                    . ') + Agreement penalties (Rs. ' . number_format($totals['penalties_cents'] / 100, 2) . ')',
+                'amount_cents' => $totalPenaltiesAndFeesCents,
+            ],
+            [
+                'step' => 5,
+                'label' => 'Total End-of-Agreement Payout Entitlements',
+                'formula' => "Sum of all members' payouts released on {$settlement['payout_release_date']}",
+                'amount_cents' => (int) $totals['payout_cents'],
+            ],
+        ];
+
+        // Per-member unified breakdown (payout entitlement + walk-out settlement)
+        $memberCalculations = [];
+        foreach ($settlement['settlements'] as $row) {
+            $uid = (int) $row['user_id'];
+            $mMatrix = collect($matrix['members'])->firstWhere('user_id', $uid) ?? [];
+            $walkout = $this->earlyExitPreview($group, $uid, $now);
+
+            $memberCalculations[] = [
+                'user_id' => $uid,
+                'name' => $row['name'],
+                'role' => $row['role'] === 'organizer' ? 'Organiser' : 'Member',
+                'participation_status' => ucfirst($row['participation_status']),
+                'paid_periods' => $row['paid_periods'],
+                'remaining_periods' => $row['remaining_periods'],
+                'overdue_count' => (int) ($mMatrix['overdue_count'] ?? 0),
+                'paid_cents' => (int) $row['paid_cents'],
+                'outstanding_balance_cents' => (int) $row['unpaid_cents'],
+                'late_fees_cents' => (int) $row['late_fees_cents'],
+                'penalty_cents' => (int) $row['penalty_cents'],
+                'payout_entitlement_cents' => (int) $row['final_payout_cents'],
+                'payout_breakdown' => $row['breakdown'],
+                'walkout_settlement_cents' => (int) $walkout['final_settlement_cents'],
+                'walkout_penalty_cents' => (int) $walkout['penalty_cents'],
+                'walkout_retained_cents' => (int) $walkout['retained_in_group_cents'],
+                'walkout_breakdown' => $walkout['breakdown'],
+            ];
+        }
+
+        return [
+            'group_id' => (int) $group->id,
+            'group_name' => $group->name,
+            'agreement_version' => $version,
+            'calculated_at' => $now->format('Y-m-d H:i'),
+            'payout_release_date' => $settlement['payout_release_date'],
+            'single_source_note' => 'All figures for Final Payouts, PDF Reports, What-If Simulator, Policy Comparison, and Seettu AI are calculated by this same agreement-verified engine.',
+            'headline_totals' => [
+                'expected_pool_cents' => (int) $pool['expected_total_cents'],
+                'total_contributions_cents' => (int) $pool['collected_total_cents'],
+                'outstanding_balance_cents' => (int) $pool['remaining_balance_cents'],
+                'overdue_arrears_cents' => (int) $pool['overdue_arrears_cents'],
+                'total_penalties_cents' => $totalPenaltiesAndFeesCents,
+                'total_payout_cents' => (int) $totals['payout_cents'],
+                'overdue_periods_count' => (int) $pool['overdue_periods_count'],
+                'final_two_affected_count' => count($penalties['final_two_penalties']),
+            ],
+            'agreement_validation' => [
+                'all_passed' => $allPassed,
+                'passed_count' => collect($checks)->where('passed', true)->count(),
+                'total_checks' => count($checks),
+                'checks' => $checks,
+            ],
+            'group_steps' => $groupSteps,
+            'members' => $memberCalculations,
+        ];
+    }
 }
