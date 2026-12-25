@@ -14,6 +14,7 @@ use App\Http\Controllers\ChatbotController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\KeyController;
 use App\Http\Controllers\LedgerController;
+use App\Http\Controllers\PenaltyController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -64,6 +65,10 @@ Route::middleware('auth:sanctum')->group(function () {
     // Pool Balance Attestation Routes
     Route::get('/v1/groups/{id}/attestations', [AttestationController::class, 'index']);
     Route::post('/v1/groups/{id}/attestations', [AttestationController::class, 'store']);
+
+    // Late Payment & Penalty Management Routes
+    Route::get('/v1/groups/{id}/penalties', [PenaltyController::class, 'index']);
+    Route::post('/v1/groups/{id}/penalties/{penaltyId}/resolve', [PenaltyController::class, 'resolve']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);

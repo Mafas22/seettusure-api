@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Contribution;
 use App\Models\LedgerEntry;
+use App\Models\PenaltyRecord;
 use App\Services\SeettuCalculator;
 use Carbon\Carbon;
 use Exception;
@@ -159,6 +160,36 @@ class ContributionController extends Controller
                     'signature' => $data['signature'],
                     'created_at' => now(),
                 ]);
+
+                // Clear any unpaid overdue_fee placeholder for this period now that payment is recorded
+                PenaltyRecord::where('group_id', $group->id)
+                    ->where('user_id', $user->id)
+                    ->where('period_number', $periodNumber)
+                    ->where('penalty_type', 'overdue_fee')
+                    ->where('status', 'outstanding')
+                    ->delete();
+
+                // Record permanent late payment penalty history if paid after grace period
+                if ($lateFeeCents > 0) {
+                    $graceDays = $calculator->graceDays($group);
+                    $lateFeePct = $calculator->lateFeePercent($group);
+                    $version = (int) ($group->agreement?->version ?? 1);
+                    $pLabel = $group->periodLabel();
+
+                    PenaltyRecord::create([
+                        'group_id' => $group->id,
+                        'user_id' => $user->id,
+                        'contribution_id' => $contribution->id,
+                        'period_number' => $periodNumber,
+                        'penalty_type' => 'late_fee',
+                        'amount_cents' => $lateFeeCents,
+                        'status' => 'outstanding',
+                        'rule_applied' => "{$lateFeePct}% late fee after {$graceDays} grace day(s)",
+                        'explanation' => "{$pLabel} {$periodNumber} was due on {$dueDate->toDateString()} with {$graceDays} grace day(s). Because payment was made on " . now()->format('Y-m-d') . ", a {$lateFeePct}% late fee of Rs. " . number_format($lateFeeCents / 100, 2) . " was applied under Group Rules v{$version}.",
+                        'agreement_version' => $version,
+                        'applied_at' => now(),
+                    ]);
+                }
 
                 return [
                     'sequence' => $sequence,

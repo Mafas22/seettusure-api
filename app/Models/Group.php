@@ -84,4 +84,9 @@ class Group extends Model
     {
         return $this->hasMany(LedgerEntry::class)->orderBy('sequence', 'desc');
     }
+
+    public function penaltyRecords()
+    {
+        return $this->hasMany(PenaltyRecord::class)->orderByDesc('applied_at')->orderByDesc('id');
+    }
 }

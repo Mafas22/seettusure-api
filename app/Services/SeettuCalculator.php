@@ -646,4 +646,139 @@ class SeettuCalculator
             'payment_records' => $paymentRecords,
         ];
     }
+
+    // ---------- late payments, overdue detection & final-two-periods penalty ----------
+
+    public function penaltyOverview(Group $group, ?Carbon $now = null): array
+    {
+        $now = $now ?? now();
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+
+        $matrix = $this->contributionMatrix($group, $now);
+        $time = $this->timeState($group, $now);
+        $duration = (int) $group->duration_months;
+        $periodCents = (int) $group->contribution_cents;
+        $expectedPerMember = $periodCents * $duration;
+        $graceDays = $this->graceDays($group);
+        $lateFeePct = $this->lateFeePercent($group);
+        $penaltyPct = $this->penaltyPercent($group);
+        $policy = $this->primaryPolicy($group);
+        $policyLabel = self::POLICIES[$policy]['label'];
+        $unit = $group->periodUnit();
+        $unitPlural = $unit . 's';
+        $periodLabel = $group->periodLabel();
+        $agreementVersion = (int) ($group->agreement?->version ?? 1);
+
+        // Final two periods are (duration - 1) and duration (or just [1] if duration == 1)
+        $finalTwoPeriods = $duration >= 2 ? [$duration - 1, $duration] : [$duration];
+        $sampleFinalTwoUnpaid = $periodCents * count($finalTwoPeriods);
+        $sampleFinalTwoPenaltyCents = $this->penaltyFor(
+            $policy,
+            $sampleFinalTwoUnpaid,
+            $expectedPerMember,
+            $periodCents,
+            $penaltyPct
+        );
+
+        $overdueContributions = [];
+        $finalTwoPenalties = [];
+
+        foreach ($matrix['members'] as $m) {
+            $uid = (int) $m['user_id'];
+            $pStatus = $m['participation_status'];
+
+            // 1. Collect automatically detected overdue contributions
+            foreach ($m['periods'] as $p) {
+                if ($p['state'] !== 'overdue') {
+                    continue;
+                }
+                $dueDate = Carbon::parse($p['due_date']);
+                $graceDeadline = Carbon::parse($p['grace_deadline'])->endOfDay();
+                $daysOverdue = max(1, (int) $graceDeadline->diffInDays($now));
+                $estLateFee = (int) $p['late_fee_cents'];
+                $isFinalTwo = in_array((int) $p['period_number'], $finalTwoPeriods, true);
+
+                $overdueContributions[] = [
+                    'user_id' => $uid,
+                    'member_name' => $m['name'],
+                    'period_number' => (int) $p['period_number'],
+                    'period_text' => "{$periodLabel} {$p['period_number']}",
+                    'due_date' => $p['due_date'],
+                    'grace_deadline' => $p['grace_deadline'],
+                    'days_overdue' => $daysOverdue,
+                    'amount_cents' => (int) $p['amount_cents'],
+                    'late_fee_cents' => $estLateFee,
+                    'is_final_two' => $isFinalTwo,
+                    'rule_applied' => "{$lateFeePct}% late fee after {$graceDays} grace day(s)",
+                    'explanation' => "{$periodLabel} {$p['period_number']} was due on {$p['due_date']} (grace period ended {$p['grace_deadline']}). It is {$daysOverdue} day(s) overdue, so a {$lateFeePct}% late fee of Rs. " . number_format($estLateFee / 100, 2) . " applies under Group Rules v{$agreementVersion}.",
+                ];
+            }
+
+            // 2. Evaluate missing the final two periods
+            if ($pStatus === 'active') {
+                $missedFinalTwo = [];
+                foreach ($m['periods'] as $p) {
+                    if (! in_array((int) $p['period_number'], $finalTwoPeriods, true)) {
+                        continue;
+                    }
+                    $isPaid = in_array($p['state'], ['paid_on_time', 'paid_late'], true);
+                    if (! $isPaid && ($p['state'] === 'overdue' || $time['ended'])) {
+                        $missedFinalTwo[] = (int) $p['period_number'];
+                    }
+                }
+
+                if (count($missedFinalTwo) > 0) {
+                    $missedUnpaidCents = count($missedFinalTwo) * $periodCents;
+                    $appliedPenaltyCents = $this->penaltyFor(
+                        $policy,
+                        $missedUnpaidCents,
+                        $expectedPerMember,
+                        $periodCents,
+                        $penaltyPct
+                    );
+                    $missedListText = implode(' & ', array_map(fn ($num) => "{$periodLabel} {$num}", $missedFinalTwo));
+
+                    $finalTwoPenalties[] = [
+                        'user_id' => $uid,
+                        'member_name' => $m['name'],
+                        'missed_periods' => $missedFinalTwo,
+                        'missed_count' => count($missedFinalTwo),
+                        'missed_label' => $missedListText,
+                        'unpaid_cents' => $missedUnpaidCents,
+                        'penalty_cents' => $appliedPenaltyCents,
+                        'rule_applied' => "{$penaltyPct}% ({$policyLabel}) — missing final {$unitPlural}",
+                        'explanation' => "{$m['name']} missed {$missedListText} of the final 2 {$unitPlural} (Rs. " . number_format($missedUnpaidCents / 100, 2) . " unpaid). Under Group Rules v{$agreementVersion} ({$policyLabel} at {$penaltyPct}%), a penalty of Rs. " . number_format($appliedPenaltyCents / 100, 2) . " is deducted from their end-of-agreement payout.",
+                    ];
+                }
+            }
+        }
+
+        usort($overdueContributions, fn ($a, $b) => $b['days_overdue'] <=> $a['days_overdue']);
+
+        return [
+            'group_id' => (int) $group->id,
+            'group_name' => $group->name,
+            'frequency' => $group->frequency ?? 'monthly',
+            'period_unit' => $unit,
+            'period_label' => $periodLabel,
+            'duration_periods' => $duration,
+            'current_period' => $time['current_period'],
+            'agreement_version' => $agreementVersion,
+            'rules_summary' => [
+                'grace_days' => $graceDays,
+                'late_fee_percent' => $lateFeePct,
+                'late_fee_per_period_cents' => (int) round($periodCents * $lateFeePct / 100),
+                'late_fee_explanation' => "You have {$graceDays} grace day(s) after each due date. Payments made after the grace period carry a {$lateFeePct}% late fee (Rs. " . number_format((int) round($periodCents * $lateFeePct / 100) / 100, 2) . " per {$unit}).",
+                'final_two_policy' => $policy,
+                'final_two_policy_label' => $policyLabel,
+                'final_two_penalty_percent' => $penaltyPct,
+                'final_two_periods' => $finalTwoPeriods,
+                'final_two_example_penalty_cents' => $sampleFinalTwoPenaltyCents,
+                'final_two_explanation' => "Missing the final 2 {$unitPlural} ({$periodLabel} " . implode(' & ', $finalTwoPeriods) . ") incurs a {$penaltyPct}% penalty ({$policyLabel}) — Rs. " . number_format($sampleFinalTwoPenaltyCents / 100, 2) . " — deducted from your final payout at the end of the agreement.",
+            ],
+            'overdue_contributions' => $overdueContributions,
+            'final_two_penalties' => $finalTwoPenalties,
+            'members_matrix' => $matrix['members'],
+        ];
+    }
 }
