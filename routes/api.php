@@ -18,6 +18,7 @@ use App\Http\Controllers\PenaltyController;
 use App\Http\Controllers\EarlyExitController;
 use App\Http\Controllers\PolicyEvaluationController;
 use App\Http\Controllers\CalculationController;
+use App\Http\Controllers\PaymentEvidenceController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -87,6 +88,12 @@ Route::middleware('auth:sanctum')->group(function () {
     // Financial Calculation Engine & History
     Route::get('/v1/groups/{id}/calculations', [CalculationController::class, 'index']);
     Route::post('/v1/groups/{id}/calculations/snapshot', [CalculationController::class, 'saveSnapshot']);
+
+    // Payment Evidence & Confirmation Routes
+    Route::get('/v1/groups/{id}/payment-evidence', [PaymentEvidenceController::class, 'index']);
+    Route::post('/v1/groups/{id}/payment-evidence', [PaymentEvidenceController::class, 'store']);
+    Route::post('/v1/groups/{id}/payment-evidence/{evidenceId}/review', [PaymentEvidenceController::class, 'review']);
+    Route::get('/v1/groups/{id}/payment-evidence/{evidenceId}/receipt', [PaymentEvidenceController::class, 'receipt']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);

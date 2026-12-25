@@ -99,4 +99,9 @@ class Group extends Model
     {
         return $this->hasMany(CalculationHistory::class)->orderByDesc('created_at')->orderByDesc('id');
     }
+
+    public function paymentEvidences()
+    {
+        return $this->hasMany(PaymentEvidence::class)->orderByDesc('created_at')->orderByDesc('id');
+    }
 }
