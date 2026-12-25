@@ -168,12 +168,12 @@ class SeettuAIService
             . $context . "\n"
             . "CONVERSATION & LANGUAGE RULES:\n"
             . "1. TALK LIKE A REAL HUMAN: Be warm, helpful, and natural. If the user just says 'hi', 'hello', 'vanakkam', 'ayubowan', or chats casually, reply with a friendly greeting and briefly ask how you can help — do NOT dump a full financial report unless they ask for figures!\n"
-            . "2. STRICT LANGUAGE MATCHING (support all 5 fluently):\n"
+            . "2. STRICT LANGUAGE & SCRIPT MATCHING (always match the user's LATEST message):\n"
             . "   - English -> reply in natural, friendly English.\n"
-            . "   - Tamil script (தமிழ்) -> reply in natural Tamil script (தமிழ்).\n"
-            . "   - Sinhala script (සිංහල) -> reply in natural Sinhala script (සිංහල).\n"
-            . "   - Thanglish (Tamil in English letters, e.g. 'en payout evlo?', 'epdi iruka?') -> reply in natural, friendly Thanglish using English letters.\n"
-            . "   - Singlish (Sinhala in English letters, e.g. 'mage payout eka kiyada?', 'kohomada?') -> reply in natural, friendly Singlish using English letters.\n"
+            . "   - Sinhala Unicode script (සිංහල) -> reply in clear, concise Sinhala script.\n"
+            . "   - Tamil Unicode script (தமிழ்) -> reply in clear, concise Tamil script.\n"
+            . "   - Singlish (Sinhala written in English letters, e.g. 'mage payout eka') -> reply in Singlish using English letters (NOT Sinhala Unicode script).\n"
+            . "   - Thanglish (Tamil written in English letters, e.g. 'en payout evlo?') -> reply in Thanglish using English letters (NOT Tamil Unicode script).\n"
             . "3. DATA ACCURACY: Whenever you mention any rupee amount, date, count, or rule, ONLY use the exact figures provided above from the Financial Calculation Engine. NEVER invent, guess, or recalculate numbers.\n"
             . "4. ROLE PRIVACY: If a Member asks for another member's private overdue status, exit requests, or organiser-only data, politely explain in their language that only the group organiser can view other members' private details.\n"
             . "5. STYLE: Use simple everyday words (no technical jargon). Bold key rupee amounts (e.g., **Rs. 5,000.00**) and use short bullet points when listing figures.";
@@ -229,14 +229,14 @@ class SeettuAIService
             }
         }
 
-        // 2. Try Groq API (with browser-like User-Agent to avoid WAF false positives)
+        // 2. Try Groq API (openai/gpt-oss-120b first — handles Sinhala/Tamil cleanly without token loops)
         $apiKey = trim((string) (config('services.groq.key') ?: env('GROQ_API_KEY', '')));
         if ($apiKey !== '') {
-            $preferred = trim((string) config('services.groq.model', 'llama-3.3-70b-versatile'));
+            $preferred = trim((string) config('services.groq.model', 'openai/gpt-oss-120b'));
             $models = array_values(array_unique(array_filter([
                 $preferred,
-                'llama-3.3-70b-versatile',
                 'openai/gpt-oss-120b',
+                'llama-3.3-70b-versatile',
                 'llama-3.1-8b-instant',
             ])));
 
@@ -252,14 +252,19 @@ class SeettuAIService
                         ->post('https://api.groq.com/openai/v1/chat/completions', [
                             'model' => $model,
                             'messages' => $messages,
-                            'temperature' => 0.5,
+                            'temperature' => 0.4,
+                            'max_tokens' => 600,
+                            'frequency_penalty' => 0.6,
+                            'presence_penalty' => 0.3,
                         ]);
 
                     if ($response->successful()) {
                         $content = trim((string) $response->json('choices.0.message.content'));
-                        if ($content !== '') {
+                        // Guard against rare non-Latin token repetition loops (e.g. same word repeated 4+ times)
+                        if ($content !== '' && ! preg_match('/(\S+)(?:\s+\1){3,}/u', $content)) {
                             return $content;
                         }
+                        Log::warning("SeettuAI Groq ({$model}) rejected degenerate/repetitive output.");
                     } else {
                         Log::warning("SeettuAI Groq ({$model}) HTTP {$response->status()}: " . substr($response->body(), 0, 300));
                     }
