@@ -89,4 +89,9 @@ class Group extends Model
     {
         return $this->hasMany(PenaltyRecord::class)->orderByDesc('applied_at')->orderByDesc('id');
     }
+
+    public function earlyExitRequests()
+    {
+        return $this->hasMany(EarlyExitRequest::class)->orderByDesc('created_at')->orderByDesc('id');
+    }
 }

@@ -15,6 +15,7 @@ use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\KeyController;
 use App\Http\Controllers\LedgerController;
 use App\Http\Controllers\PenaltyController;
+use App\Http\Controllers\EarlyExitController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -69,6 +70,13 @@ Route::middleware('auth:sanctum')->group(function () {
     // Late Payment & Penalty Management Routes
     Route::get('/v1/groups/{id}/penalties', [PenaltyController::class, 'index']);
     Route::post('/v1/groups/{id}/penalties/{penaltyId}/resolve', [PenaltyController::class, 'resolve']);
+
+    // Early Exit & Walk-Out Settlement Routes
+    Route::get('/v1/groups/{id}/early-exits', [EarlyExitController::class, 'index']);
+    Route::post('/v1/groups/{id}/early-exits', [EarlyExitController::class, 'store']);
+    Route::post('/v1/groups/{id}/early-exits/{exitId}/review', [EarlyExitController::class, 'review']);
+    Route::post('/v1/groups/{id}/early-exits/{exitId}/cancel', [EarlyExitController::class, 'cancel']);
+    Route::get('/v1/groups/{id}/early-exits/{exitId}/statement', [EarlyExitController::class, 'statementPdf']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);

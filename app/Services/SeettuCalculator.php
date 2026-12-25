@@ -781,4 +781,134 @@ class SeettuCalculator
             'members_matrix' => $matrix['members'],
         ];
     }
+
+    // ---------- early exit & walk-out settlement calculator ----------
+
+    public function earlyExitPreview(Group $group, int $userId, ?Carbon $now = null): array
+    {
+        $now = $now ?? now();
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+
+        $time = $this->timeState($group, $now);
+        $duration = (int) $group->duration_months;
+        $unit = $group->periodUnit();
+        $unitPlural = $unit . 's';
+        $agreementVersion = (int) ($group->agreement?->version ?? 1);
+
+        $walkoutRefund = $this->walkoutRefund($group);
+        $walkoutPct = $this->walkoutPenaltyPercent($group);
+        $walkoutPolicy = $this->walkoutPolicy($group);
+        $policyLabel = self::POLICIES[$walkoutPolicy]['label'];
+        $noticeDays = (int) data_get($group->agreement, 'walkout_rules.notice_days', 7);
+        $releaseDays = (int) data_get($group->agreement, 'payout_rules.payout_release_days', 3);
+        $releaseDate = Carbon::parse($time['end'])->addDays($releaseDays)->toDateString();
+
+        $f = $this->facts($group, $userId);
+        $e = $this->evaluate(
+            $f['paid'],
+            $f['late'],
+            $f['expected'],
+            $f['monthly'],
+            $walkoutPct,
+            $walkoutPolicy,
+            true,
+            $walkoutRefund
+        );
+
+        $remainingPeriods = max(0, $duration - $f['paid_months']);
+        $remainingObligationCents = max(0, $f['expected'] - $f['paid']);
+        $finalSettlementCents = $e['payout'];
+        // Money retained inside the group pool (permanently if no refund, or penalty+late fees if refunded at term end)
+        $retainedInGroupCents = max(0, $f['paid'] - $finalSettlementCents);
+
+        $ruleApplied = $walkoutRefund
+            ? "{$walkoutPct}% early-exit penalty ({$policyLabel}) — remaining balance released at agreement end"
+            : "No refund on early exit — all contributed money stays in the group pool";
+
+        if ($walkoutRefund) {
+            $explanation = "You have paid Rs. " . number_format($f['paid'] / 100, 2)
+                . " ({$f['paid_months']} of {$duration} {$unitPlural}), leaving Rs. "
+                . number_format($remainingObligationCents / 100, 2)
+                . " unpaid ({$remainingPeriods} {$unitPlural}). Under Group Rules v{$agreementVersion}, an early-exit penalty of Rs. "
+                . number_format($e['penalty'] / 100, 2)
+                . ($f['late'] > 0 ? " and Rs. " . number_format($f['late'] / 100, 2) . " in late fees are deducted." : " is deducted.")
+                . " All money already paid remains inside the group until the agreement ends, and your final settlement of Rs. "
+                . number_format($finalSettlementCents / 100, 2)
+                . " will be released on {$releaseDate}.";
+        } else {
+            $explanation = "You have paid Rs. " . number_format($f['paid'] / 100, 2)
+                . " ({$f['paid_months']} of {$duration} {$unitPlural}), leaving Rs. "
+                . number_format($remainingObligationCents / 100, 2)
+                . " unpaid ({$remainingPeriods} {$unitPlural}). Under Group Rules v{$agreementVersion}, early exit forfeits prior payments, so all Rs. "
+                . number_format($f['paid'] / 100, 2)
+                . " stays inside the group pool and your final settlement is Rs. 0.00.";
+        }
+
+        $breakdown = [
+            [
+                'label' => "Full agreed commitment ({$duration} {$unitPlural})",
+                'amount_cents' => $f['expected'],
+                'type' => 'info',
+            ],
+            [
+                'label' => "Contributions already paid ({$f['paid_months']} {$unitPlural})",
+                'amount_cents' => $f['paid'],
+                'type' => 'credit',
+            ],
+            [
+                'label' => "Remaining unpaid obligations ({$remainingPeriods} {$unitPlural})",
+                'amount_cents' => $remainingObligationCents,
+                'type' => $remainingObligationCents > 0 ? 'warning' : 'info',
+            ],
+            [
+                'label' => 'Late payment fees deducted',
+                'amount_cents' => -$f['late'],
+                'type' => $f['late'] > 0 ? 'debit' : 'info',
+            ],
+            [
+                'label' => $walkoutRefund
+                    ? "Early-exit penalty ({$walkoutPct}%)"
+                    : 'Retained by group under early-exit rule',
+                'amount_cents' => -($walkoutRefund ? $e['penalty'] : $retainedInGroupCents),
+                'type' => ($walkoutRefund ? $e['penalty'] : $retainedInGroupCents) > 0 ? 'debit' : 'info',
+            ],
+            [
+                'label' => 'Money kept inside group pool',
+                'amount_cents' => $retainedInGroupCents,
+                'type' => 'info',
+            ],
+            [
+                'label' => $walkoutRefund
+                    ? "Final settlement (released on {$releaseDate})"
+                    : 'Final settlement payout',
+                'amount_cents' => $finalSettlementCents,
+                'type' => 'total',
+            ],
+        ];
+
+        return [
+            'user_id' => $userId,
+            'agreement_version' => $agreementVersion,
+            'notice_days_required' => $noticeDays,
+            'walkout_refund_allowed' => $walkoutRefund,
+            'walkout_penalty_percent' => $walkoutPct,
+            'walkout_policy' => $walkoutPolicy,
+            'walkout_policy_label' => $policyLabel,
+            'paid_periods' => $f['paid_months'],
+            'remaining_periods' => $remainingPeriods,
+            'duration_periods' => $duration,
+            'period_unit' => $unit,
+            'expected_cents' => $f['expected'],
+            'paid_cents' => $f['paid'],
+            'remaining_obligation_cents' => $remainingObligationCents,
+            'late_fees_cents' => $f['late'],
+            'penalty_cents' => $e['penalty'],
+            'retained_in_group_cents' => $retainedInGroupCents,
+            'final_settlement_cents' => $finalSettlementCents,
+            'payout_release_date' => $releaseDate,
+            'rule_applied' => $ruleApplied,
+            'explanation' => $explanation,
+            'breakdown' => $breakdown,
+        ];
+    }
 }
