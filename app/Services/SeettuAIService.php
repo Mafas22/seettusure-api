@@ -176,6 +176,7 @@ class SeettuAIService
             . "   - English -> reply in warm, natural English.\n"
             . "3. MOBILE-FRIENDLY TABLES & CURRENCY:\n"
             . "   - The user is on a small mobile phone screen! Whenever you show a Markdown table, use AT MOST 2 or 3 columns (for detailed member/group info, ALWAYS use a clean 2-column `Item | Value` table instead of a wide 5+ column table).\n"
+            . "   - NEVER use raw HTML tags like `<br>`, `<br/>`, `<b>`, `<i>`, or `<p>` — use pure Markdown only (inside table cells, separate items with a comma or `•`).\n"
             . "   - ALWAYS use Sri Lankan Rupees (`Rs.`), NEVER use `₹`.\n"
             . "4. DATA ACCURACY: ONLY use the exact figures provided above from the Financial Calculation Engine. NEVER invent, guess, or recalculate numbers.\n"
             . "5. ROLE PRIVACY: If a Member asks for another member's private overdue status, exit requests, or organiser-only data, politely explain in their language that only the group organiser can view other members' private details.\n"
@@ -222,7 +223,7 @@ class SeettuAIService
                 if ($gRes->successful()) {
                     $gText = trim((string) data_get($gRes->json(), 'candidates.0.content.parts.0.text', ''));
                     if ($gText !== '') {
-                        return $gText;
+                        return $this->sanitizeReply($gText);
                     }
                 } else {
                     Log::warning("SeettuAI Gemini ({$geminiModel}) HTTP {$gRes->status()}: " . substr($gRes->body(), 0, 300));
@@ -265,7 +266,7 @@ class SeettuAIService
                         $content = trim((string) $response->json('choices.0.message.content'));
                         // Guard against rare non-Latin token repetition loops (e.g. same word repeated 4+ times)
                         if ($content !== '' && ! preg_match('/(\S+)(?:\s+\1){3,}/u', $content)) {
-                            return $content;
+                            return $this->sanitizeReply($content);
                         }
                         Log::warning("SeettuAI Groq ({$model}) rejected degenerate/repetitive output.");
                     } else {
@@ -294,6 +295,21 @@ class SeettuAIService
             $exitLines,
             $mc
         );
+    }
+
+    /**
+     * Strip any accidental raw HTML tags (like <br>, <b>, &nbsp;) so mobile Markdown always renders cleanly.
+     */
+    private function sanitizeReply(string $text): string
+    {
+        $text = str_replace(['₹'], ['Rs. '], $text);
+        $text = preg_replace('/<br\s*\/?>/i', ' • ', $text);
+        $text = preg_replace('/<\/?(b|strong)>/i', '**', $text);
+        $text = preg_replace('/<\/?(i|em)>/i', '*', $text);
+        $text = preg_replace('/<\/?p>/i', "\n", $text);
+        $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = strip_tags($text);
+        return trim($text);
     }
 
     private function directEngineFallback(
