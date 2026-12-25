@@ -19,6 +19,7 @@ use App\Http\Controllers\EarlyExitController;
 use App\Http\Controllers\PolicyEvaluationController;
 use App\Http\Controllers\CalculationController;
 use App\Http\Controllers\PaymentEvidenceController;
+use App\Http\Controllers\DisputeController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -94,6 +95,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/v1/groups/{id}/payment-evidence', [PaymentEvidenceController::class, 'store']);
     Route::post('/v1/groups/{id}/payment-evidence/{evidenceId}/review', [PaymentEvidenceController::class, 'review']);
     Route::get('/v1/groups/{id}/payment-evidence/{evidenceId}/receipt', [PaymentEvidenceController::class, 'receipt']);
+
+    // Dispute Management Routes
+    Route::get('/v1/groups/{id}/disputes', [DisputeController::class, 'index']);
+    Route::post('/v1/groups/{id}/disputes', [DisputeController::class, 'store']);
+    Route::post('/v1/groups/{id}/disputes/{disputeId}/respond', [DisputeController::class, 'respond']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);

@@ -104,4 +104,9 @@ class Group extends Model
     {
         return $this->hasMany(PaymentEvidence::class)->orderByDesc('created_at')->orderByDesc('id');
     }
+
+    public function disputes()
+    {
+        return $this->hasMany(Dispute::class)->orderByDesc('created_at')->orderByDesc('id');
+    }
 }
