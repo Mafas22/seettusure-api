@@ -322,13 +322,34 @@ class SeettuCalculator
         ];
     }
 
-    // ---------- simulation ----------
+    // ---------- Research Contribution 3: Default & Walk-Out Simulation Engine ----------
 
-    public function simulate(Group $group, string $scenario, ?string $policy = null): array
-    {
+    public function simulate(
+        Group $group,
+        string $scenario,
+        ?string $policy = null,
+        int $affectedMembers = 1,
+        int $latePeriods = 2
+    ): array {
         $group->loadMissing(['members', 'contributions', 'agreement']);
 
+        $memberList = $group->members->values();
+        $totalMembers = max(1, $memberList->count());
+        $duration = (int) $group->duration_months;
+        $periodCents = (int) $group->contribution_cents;
+        $expectedPerMember = $periodCents * $duration;
+        $lateFeePct = $this->lateFeePercent($group);
+        $unit = $group->periodUnit();
+        $unitPlural = $unit . 's';
+
         $isWalkOut = $scenario === 'walk_out';
+        $isLate = $scenario === 'late_payments';
+        $isMissOne = $scenario === 'miss_one';
+        $isMultiple = $scenario === 'multiple_default';
+
+        $defaultAffected = $isMultiple ? min(max(2, $affectedMembers), $totalMembers) : min(max(1, $affectedMembers), $totalMembers);
+        $lateCount = max(1, min($duration, $latePeriods));
+
         $defaultPolicy = $isWalkOut ? $this->walkoutPolicy($group) : $this->primaryPolicy($group);
         $primary = ($policy && array_key_exists($policy, self::POLICIES)) ? $policy : $defaultPolicy;
         $pct = $isWalkOut ? $this->walkoutPenaltyPercent($group) : $this->penaltyPercent($group);
@@ -350,14 +371,40 @@ class SeettuCalculator
             ];
         }
 
-        foreach ($group->members as $member) {
+        $expectedPoolCents = 0;
+        $simulatedCollectedCents = 0;
+        $grossShortageCents = 0;
+        $totalPenaltyOrFeesCents = 0;
+        $affectedCount = 0;
+
+        foreach ($memberList as $idx => $member) {
             $f = $this->facts($group, $member->id);
+            $expectedPoolCents += $f['expected'];
+
+            // For single/multi-member scenarios, apply the default to the first N members;
+            // keep backward-compatible behaviour when only 1 member exists in the group.
+            $isAffected = $idx < $defaultAffected;
+            if ($isAffected) {
+                $affectedCount++;
+            }
 
             $baseline = $this->evaluate($f['expected'], $f['late'], $f['expected'], $f['monthly'], $pct, $primary, false);
 
-            $simPaid = $scenario === 'miss_last_two'
-                ? $f['monthly'] * max(0, (int) $group->duration_months - 2)
-                : $f['paid'];
+            $extraLateFee = 0;
+            if (! $isAffected) {
+                $simPaid = $f['expected'];
+            } elseif ($isMissOne) {
+                $simPaid = $f['monthly'] * max(0, $duration - 1);
+            } elseif ($isLate) {
+                $simPaid = $f['expected'];
+                $extraLateFee = (int) round($f['monthly'] * $lateFeePct / 100) * $lateCount;
+            } elseif ($isWalkOut) {
+                $halfPaid = $f['monthly'] * max(1, (int) floor($duration / 2));
+                $simPaid = $f['paid'] > 0 && $f['paid'] < $f['expected'] ? $f['paid'] : $halfPaid;
+            } else {
+                // miss_last_two or multiple_default
+                $simPaid = $f['monthly'] * max(0, $duration - 2);
+            }
 
             $current[] = [
                 'user_id' => $member->id,
@@ -366,25 +413,35 @@ class SeettuCalculator
             ];
 
             foreach (array_keys(self::POLICIES) as $key) {
-                $e = $this->evaluate($simPaid, $f['late'], $f['expected'], $f['monthly'], $pct, $key, true, $refund);
+                $applyPenalty = $isAffected && ! $isLate;
+                $applyRefund = $isAffected ? $refund : true;
+                $e = $this->evaluate($simPaid, $f['late'] + $extraLateFee, $f['expected'], $f['monthly'], $pct, $key, $applyPenalty, $applyRefund);
                 $loss = max(0, $baseline['payout'] - $e['payout']);
 
                 $comparison[$key]['members'][] = [
                     'name' => $member->name,
-                    'penalty_cents' => $e['penalty'],
+                    'is_affected' => $isAffected,
+                    'penalty_cents' => $e['penalty'] + $extraLateFee,
                     'payout_cents' => $e['payout'],
                     'loss_cents' => $loss,
                 ];
-                $comparison[$key]['total_penalty_cents'] += $e['penalty'];
+                $comparison[$key]['total_penalty_cents'] += ($e['penalty'] + $extraLateFee);
                 $comparison[$key]['total_loss_cents'] += $loss;
                 $comparison[$key]['total_unpaid_cents'] += $e['unpaid'];
 
                 if ($key === $primary) {
+                    $simulatedCollectedCents += $simPaid;
+                    $grossShortageCents += $e['unpaid'];
+                    $totalPenaltyOrFeesCents += ($e['penalty'] + $extraLateFee);
+
                     $simulated[] = [
                         'user_id' => $member->id,
                         'name' => $member->name,
+                        'is_affected' => $isAffected,
+                        'baseline_payout_cents' => $baseline['payout'],
                         'simulated_paid_cents' => $simPaid,
                         'simulated_shortfall_cents' => $e['unpaid'],
+                        'simulated_late_fees_cents' => $extraLateFee,
                         'simulated_penalty_cents' => $e['penalty'],
                         'simulated_final_payout_cents' => $e['payout'],
                         'payout_difference_cents' => $loss,
@@ -399,19 +456,97 @@ class SeettuCalculator
                 : 0;
         }
 
-        $unitPlural = $group->periodUnit() . 's';
+        $netShortageCents = max(0, $grossShortageCents - $totalPenaltyOrFeesCents);
+        $shortagePercent = $expectedPoolCents > 0 ? round(($grossShortageCents / $expectedPoolCents) * 100, 1) : 0.0;
+
+        $riskLevel = $shortagePercent >= 25
+            ? 'High Risk'
+            : ($shortagePercent >= 10 || $affectedCount >= 2 ? 'Medium Risk' : 'Low Risk');
+
+        $scenarioLabel = match ($scenario) {
+            'miss_one' => "1 member misses 1 {$unit}'s payment",
+            'late_payments' => "{$affectedCount} member(s) pay {$lateCount} {$unitPlural} late",
+            'multiple_default' => "{$affectedCount} members default on the final 2 {$unitPlural}",
+            'walk_out' => "{$affectedCount} member(s) walk out halfway",
+            default => "Missing the last 2 {$unitPlural}",
+        };
+
+        $summaryText = $isLate
+            ? "If {$affectedCount} member(s) pay {$lateCount} {$unitPlural} after the grace period, the group still collects 100% of the pool (Rs. " . number_format($expectedPoolCents / 100, 2) . "), and Rs. " . number_format($totalPenaltyOrFeesCents / 100, 2) . " in late fees are deducted from the late member(s)' final payouts."
+            : "Under '{$scenarioLabel}', the group faces a gross unpaid shortage of Rs. " . number_format($grossShortageCents / 100, 2) . " ({$shortagePercent}% of the pool). Agreement penalties recover Rs. " . number_format($totalPenaltyOrFeesCents / 100, 2) . ", leaving a net pool shortage of Rs. " . number_format($netShortageCents / 100, 2) . ". Because payouts happen only at agreement end, all unaffected members still receive 100% of their own contributions.";
 
         return [
+            'group_id' => (int) $group->id,
             'group_name' => $group->name,
             'frequency' => $group->frequency ?? 'monthly',
-            'period_unit' => $group->periodUnit(),
-            'scenario' => $scenario === 'miss_last_two' ? "Missing the last 2 {$unitPlural}" : 'Walking out halfway',
+            'period_unit' => $unit,
+            'scenario_key' => $scenario,
+            'scenario' => $scenarioLabel,
+            'affected_members' => $affectedCount,
+            'total_members' => $totalMembers,
+            'late_periods' => $lateCount,
             'policy' => $primary,
+            'policy_label' => self::POLICIES[$primary]['label'],
             'penalty_percent' => $pct,
+            'late_fee_percent' => $lateFeePct,
             'walkout_refund' => $this->walkoutRefund($group),
+            'group_shortage_summary' => [
+                'expected_pool_cents' => $expectedPoolCents,
+                'simulated_collected_cents' => $simulatedCollectedCents,
+                'gross_shortage_cents' => $grossShortageCents,
+                'penalty_and_fees_cents' => $totalPenaltyOrFeesCents,
+                'net_shortage_cents' => $netShortageCents,
+                'shortage_percent' => $shortagePercent,
+                'risk_level' => $riskLevel,
+                'summary_text' => $summaryText,
+            ],
             'current_state' => $current,
             'simulated_state' => $simulated,
             'policy_comparison' => array_values($comparison),
+        ];
+    }
+
+    public function compareRiskScenarios(Group $group): array
+    {
+        $group->loadMissing(['members', 'contributions', 'agreement']);
+        $totalMembers = max(1, $group->members->count());
+        $multiCount = min(2, $totalMembers);
+
+        $configs = [
+            ['key' => 'late_payments', 'affected' => 1, 'late' => 2],
+            ['key' => 'miss_one', 'affected' => 1, 'late' => 1],
+            ['key' => 'miss_last_two', 'affected' => 1, 'late' => 2],
+            ['key' => 'walk_out', 'affected' => 1, 'late' => 2],
+            ['key' => 'multiple_default', 'affected' => $multiCount, 'late' => 2],
+        ];
+
+        $scenarios = [];
+        foreach ($configs as $cfg) {
+            $sim = $this->simulate($group, $cfg['key'], null, $cfg['affected'], $cfg['late']);
+            $gs = $sim['group_shortage_summary'];
+            $firstAffected = collect($sim['simulated_state'])->firstWhere('is_affected', true);
+
+            $scenarios[] = [
+                'scenario_key' => $cfg['key'],
+                'title' => $sim['scenario'],
+                'risk_level' => $gs['risk_level'],
+                'affected_members' => $sim['affected_members'],
+                'gross_shortage_cents' => $gs['gross_shortage_cents'],
+                'penalty_and_fees_cents' => $gs['penalty_and_fees_cents'],
+                'net_shortage_cents' => $gs['net_shortage_cents'],
+                'shortage_percent' => $gs['shortage_percent'],
+                'affected_member_loss_cents' => $firstAffected ? (int) $firstAffected['payout_difference_cents'] : 0,
+                'affected_member_payout_cents' => $firstAffected ? (int) $firstAffected['simulated_final_payout_cents'] : 0,
+                'summary_text' => $gs['summary_text'],
+            ];
+        }
+
+        return [
+            'group_id' => (int) $group->id,
+            'group_name' => $group->name,
+            'total_members' => $totalMembers,
+            'period_unit' => $group->periodUnit(),
+            'scenarios' => $scenarios,
         ];
     }
 
