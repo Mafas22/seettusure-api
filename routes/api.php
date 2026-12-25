@@ -20,6 +20,7 @@ use App\Http\Controllers\PolicyEvaluationController;
 use App\Http\Controllers\CalculationController;
 use App\Http\Controllers\PaymentEvidenceController;
 use App\Http\Controllers\DisputeController;
+use App\Http\Controllers\DashboardController;
 
 // Health check
 Route::get('/v1/health', fn () => ['status' => 'ok']);
@@ -100,6 +101,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/v1/groups/{id}/disputes', [DisputeController::class, 'index']);
     Route::post('/v1/groups/{id}/disputes', [DisputeController::class, 'store']);
     Route::post('/v1/groups/{id}/disputes/{disputeId}/respond', [DisputeController::class, 'respond']);
+
+    // Financial Dashboard Route
+    Route::get('/v1/groups/{id}/dashboard', [DashboardController::class, 'show']);
 
     // Settlement & Simulation Routes
     Route::get('/v1/groups/{id}/settle', [SettlementController::class, 'calculate']);
