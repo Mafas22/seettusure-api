@@ -34,7 +34,7 @@ Route::post('/v1/password/forgot', [AuthController::class, 'forgotPassword'])->m
 Route::post('/v1/password/reset', [AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
 
 // Protected Routes (Require Login + Global API Rate Limit)
-Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
+Route::middleware(['auth:sanctum', 'throttle:120,1,api'])->group(function () {
     Route::get('/v1/user', function (Request $request) {
         return $request->user();
     });
@@ -128,12 +128,12 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
     Route::post('/v1/groups/{id}/automated-reports/generate', [ScheduledReportController::class, 'generate']);
     Route::get('/v1/groups/{id}/automated-reports/pdf', [ScheduledReportController::class, 'pdf']);
 
-    // AI Chatbot Routes (Dedicated AI rate limit to protect quota)
-    Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat'])->middleware('throttle:20,1');
+    // AI Chatbot Routes (Dedicated AI rate limit bucket to protect quota)
+    Route::post('/v1/groups/{id}/chat', [ChatbotController::class, 'chat'])->middleware('throttle:20,1,ai_chat');
     Route::get('/v1/groups/{id}/chat/history', [ChatbotController::class, 'getHistory']);
 
-    // AI Financial Report Explainer (Feature 20 — Dedicated AI rate limit)
-    Route::post('/v1/groups/{id}/reports/explain', [ReportExplainerController::class, 'explain'])->middleware('throttle:15,1');
+    // AI Financial Report Explainer (Feature 20 — Dedicated AI rate limit bucket)
+    Route::post('/v1/groups/{id}/reports/explain', [ReportExplainerController::class, 'explain'])->middleware('throttle:15,1,ai_explain');
 
     // Notification Centre, Preferences & Payment Reminders Routes (Features 21–23)
     Route::get('/v1/notifications', [NotificationController::class, 'index']);
