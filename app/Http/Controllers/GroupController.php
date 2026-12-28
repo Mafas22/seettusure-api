@@ -18,7 +18,12 @@ class GroupController extends Controller
 {
     public function index(Request $request)
     {
-        $groups = $request->user()->groups()->with('agreement')->get();
+        $user = $request->user();
+        $activeRole = $user->isOrganizerAccount() ? 'organizer' : 'member';
+        $groups = $user->groups()
+            ->wherePivot('role', $activeRole)
+            ->with('agreement')
+            ->get();
         return response()->json($groups);
     }
 

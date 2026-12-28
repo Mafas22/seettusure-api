@@ -89,16 +89,6 @@ class AuthController extends Controller
         $user = $request->user();
         $nextType = $data['account_type'] ?? ($user->account_type ?? 'member');
 
-        // Prevent downgrading to member if the user already organises an active group
-        if ($nextType === 'member' && $user->isOrganizerAccount()) {
-            $organisesGroup = DB::table('groups')->where('organizer_id', $user->id)->exists();
-            if ($organisesGroup) {
-                return response()->json([
-                    'message' => 'You already organise a Seettu group, so your account must remain an Organiser account.',
-                ], 422);
-            }
-        }
-
         $user->forceFill([
             'name' => $data['name'],
             'phone' => $data['phone'] ?? null,
