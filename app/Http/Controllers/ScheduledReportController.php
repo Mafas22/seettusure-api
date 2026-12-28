@@ -152,7 +152,7 @@ class ScheduledReportController extends Controller
 
         $report = $calculator->periodicReportData($group, $from, $to, $memberId);
 
-        $pdf = Pdf::loadView('pdf.automated_report', [
+        $pdf = \App\Services\PdfLocalizer::loadView($request, 'pdf.automated_report', [
             'group' => $group,
             'reportTypeLabel' => ucfirst($type) . ' Financial Report',
             'report' => $report,

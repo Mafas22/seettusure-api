@@ -4,8 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\EarlyExitRequest;
 use App\Models\PenaltyRecord;
+use App\Services\PdfLocalizer;
 use App\Services\SeettuCalculator;
-use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 
@@ -27,7 +27,7 @@ class ReportController extends Controller
             'policyLabel' => SeettuCalculator::POLICIES[$settlement['penalty_policy']]['label'],
         ];
 
-        $pdf = Pdf::loadView('pdf.report', $data);
+        $pdf = PdfLocalizer::loadView($request, 'pdf.report', $data);
 
         return $pdf->download('SeettuSure_Report_' . $group->name . '.pdf');
     }
@@ -90,7 +90,7 @@ class ReportController extends Controller
             'status' => $time['ended'] ? 'Ended' : 'Active',
         ];
 
-        $pdf = Pdf::loadView('pdf.periodic', $data);
+        $pdf = PdfLocalizer::loadView($request, 'pdf.periodic', $data);
 
         return $pdf->download('SeettuSure_' . ucfirst($type) . '_Report_' . $group->id . '.pdf');
     }
@@ -564,7 +564,7 @@ class ReportController extends Controller
                 return response()->json(['message' => 'Unknown report type.'], 404);
         }
 
-        $pdf = Pdf::loadView('pdf.standard_report', $viewData);
+        $pdf = PdfLocalizer::loadView($request, 'pdf.standard_report', $viewData);
         $safeSlug = str_replace('-', '_', $reportType);
 
         return $pdf->download("SeettuSure_{$safeSlug}_{$group->id}.pdf");

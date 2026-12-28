@@ -359,7 +359,7 @@ class EarlyExitController extends Controller
             ], 403);
         }
 
-        $pdf = Pdf::loadView('pdf.early_exit_statement', [
+        $pdf = \App\Services\PdfLocalizer::loadView($request, 'pdf.early_exit_statement', [
             'group' => $group,
             'exit' => $exitRequest,
             'generatedAt' => now()->format('Y-m-d H:i'),

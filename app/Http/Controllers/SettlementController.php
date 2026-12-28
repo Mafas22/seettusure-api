@@ -149,7 +149,7 @@ class SettlementController extends Controller
                     : '-',
             ]);
 
-        $pdf = Pdf::loadView('pdf.payout_statement', [
+        $pdf = \App\Services\PdfLocalizer::loadView($request, 'pdf.payout_statement', [
             'group' => $group,
             'settlement' => $settlement,
             'member' => $row,

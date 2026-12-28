@@ -30,7 +30,7 @@ class PolicyEvaluationController extends Controller
         $leaving = max(1, min(10, (int) $request->query('leaving_members', 1)));
         $report = $calculator->evaluatePolicies($group, $leaving);
 
-        $pdf = Pdf::loadView('pdf.policy_evaluation', [
+        $pdf = \App\Services\PdfLocalizer::loadView($request, 'pdf.policy_evaluation', [
             'report' => $report,
             'generatedAt' => now()->format('Y-m-d H:i'),
         ]);

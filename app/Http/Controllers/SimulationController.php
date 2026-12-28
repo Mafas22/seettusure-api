@@ -64,7 +64,7 @@ class SimulationController extends Controller
         $sim = $calculator->simulate($group, $scenario, null, $affected, $latePeriods);
         $comparison = $calculator->compareRiskScenarios($group);
 
-        $pdf = Pdf::loadView('pdf.simulation_summary', [
+        $pdf = \App\Services\PdfLocalizer::loadView($request, 'pdf.simulation_summary', [
             'sim' => $sim,
             'comparison' => $comparison,
             'generatedAt' => now()->format('Y-m-d H:i'),
