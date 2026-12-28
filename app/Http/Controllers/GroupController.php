@@ -407,7 +407,7 @@ class GroupController extends Controller
         $userId = $request->user()->id;
 
         $group = $request->user()->groups()
-            ->with(['agreement.acceptances', 'agreements.acceptances', 'members:id,name,phone', 'contributions.ledgerEntry', 'ledgerEntries'])
+            ->with(['agreement.acceptances', 'agreements.acceptances', 'members:id,name', 'contributions.ledgerEntry', 'ledgerEntries'])
             ->findOrFail($id);
 
         $time = $calculator->timeState($group);
@@ -471,6 +471,13 @@ class GroupController extends Controller
             ? $pendingAg->acceptances->contains(fn ($a) => (int) $a->user_id === (int) $userId)
             : true;
 
+        $myPendingEvidence = \App\Models\PaymentEvidence::where('group_id', $group->id)
+            ->where('user_id', $userId)
+            ->where('status', 'pending')
+            ->whereNotNull('signature')
+            ->orderByDesc('id')
+            ->first();
+
         $groupData['summary'] = [
             'total_collected_cents' => $totalCollectedCents,
             'frequency' => $group->frequency ?? 'monthly',
@@ -485,6 +492,7 @@ class GroupController extends Controller
             'my_next_period' => $nextPeriod,
             'my_next_due' => $nextDue ? $nextDue->toDateString() : null,
             'my_next_open' => $nextOpen,
+            'my_pending_payment_period' => $myPendingEvidence ? (int) $myPendingEvidence->period_number : null,
             'my_all_paid' => $allPaid,
             'my_ahead_months' => $ahead,
             'my_participation_status' => $myParticipationStatus,
@@ -505,6 +513,21 @@ class GroupController extends Controller
             'overdue_members_count' => (int) ($poolSummary['overdue_members_count'] ?? 0),
             'pool_progress_percent' => (float) ($poolSummary['pool_progress_percent'] ?? 0),
         ];
+
+        // Members see who joined (names only); money details are for the organiser
+        if (! $groupData['is_organizer']) {
+            $groupData['members'] = collect($groupData['members'])->map(fn ($m) => [
+                'id' => (int) $m['id'],
+                'name' => $m['name'],
+                'pivot' => ['role' => $m['pivot']['role'] ?? 'member'],
+                'participation_status' => $m['participation_status'],
+            ])->values()->all();
+            $myContribs = collect($groupData['contributions'] ?? [])->filter(fn ($c) => (int) ($c['user_id'] ?? 0) === (int) $userId)->values();
+            $myIds = $myContribs->pluck('id')->all();
+            $groupData['ledger_entries'] = collect($groupData['ledger_entries'] ?? [])
+                ->filter(fn ($l) => in_array($l['contribution_id'] ?? null, $myIds, true))->values()->all();
+            $groupData['contributions'] = $myContribs->all();
+        }
 
         return response()->json($groupData);
     }

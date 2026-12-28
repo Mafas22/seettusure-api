@@ -4,9 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\Contribution;
 use App\Models\PaymentEvidence;
+use App\Services\ContributionRecorder;
+use App\Services\SeettuCalculator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Kreait\Firebase\Messaging\CloudMessage;
+use Kreait\Laravel\Firebase\Facades\Firebase;
 
 class PaymentEvidenceController extends Controller
 {
@@ -36,6 +40,10 @@ class PaymentEvidenceController extends Controller
             ->with(['user:id,name', 'reviewer:id,name'])
             ->orderByDesc('created_at')
             ->orderByDesc('id');
+
+        if (! $isOrganizer) {
+            $query->where('user_id', $user->id);
+        }
 
         $records = $query->get();
 
@@ -71,19 +79,79 @@ class PaymentEvidenceController extends Controller
         $group = $user->groups()->with('organizer')->findOrFail($groupId);
 
         $data = $request->validate([
-            'period_number' => 'required|integer|min:1|max:' . (int) $group->duration_months,
+            'period_number' => 'nullable|integer|min:1|max:' . (int) $group->duration_months,
             'payment_method' => 'required|string|in:bank_transfer,cash,mobile_wallet,other',
             'transaction_reference' => 'nullable|string|max:120',
             'member_note' => 'nullable|string|max:500',
             'receipt_base64' => 'nullable|string',
             'receipt_name' => 'nullable|string|max:200',
             'receipt_mime' => 'nullable|string|max:100',
+            'signature' => 'nullable|string',
+            'signed_at' => ['nullable', 'string', 'regex:/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/'],
         ]);
 
         $ref = trim((string) ($data['transaction_reference'] ?? ''));
         $hasReceipt = ! empty($data['receipt_base64']);
+        $isPayRequest = ! empty($data['signature']) && ! empty($data['signed_at']);
+        $canonical = null;
 
-        if ($ref === '' && ! $hasReceipt) {
+        if ($isPayRequest) {
+            $recorder = app(ContributionRecorder::class);
+
+            if (($group->status ?? 'active') !== 'active') {
+                return response()->json(['message' => "This Seettu group is currently {$group->status} and is not accepting payments."], 422);
+            }
+            if (($group->pivot->participation_status ?? 'active') !== 'active') {
+                return response()->json(['message' => 'Your participation status does not allow new payments.'], 403);
+            }
+
+            $periodNumber = $recorder->nextPeriod($group, $user->id);
+            if ($periodNumber > (int) $group->duration_months) {
+                return response()->json(['message' => 'All payments of this Seettu are already completed.'], 422);
+            }
+
+            $dueDate = app(SeettuCalculator::class)->dueDate($group, $periodNumber);
+            if ($dueDate->gt(now()->endOfDay())) {
+                return response()->json(['message' => $group->periodLabel() . ' ' . $periodNumber . ' is not due yet. It opens on ' . $dueDate->format('Y-m-d') . '.'], 422);
+            }
+
+            $alreadyPending = PaymentEvidence::where('group_id', $group->id)
+                ->where('user_id', $user->id)
+                ->where('period_number', $periodNumber)
+                ->where('status', 'pending')
+                ->exists();
+            if ($alreadyPending) {
+                return response()->json(['message' => 'You already sent a payment request for this payment. Please wait for the organiser to approve it.'], 422);
+            }
+
+            if ($data['payment_method'] !== 'cash' && ! $hasReceipt) {
+                return response()->json(['message' => 'Please attach your payment receipt screenshot.'], 422);
+            }
+
+            try {
+                $signedAtCarbon = \Carbon\Carbon::parse($data['signed_at']);
+            } catch (\Throwable $e) {
+                return response()->json(['message' => 'Invalid signing time.'], 422);
+            }
+            if (abs(now()->timestamp - $signedAtCarbon->timestamp) > 600) {
+                return response()->json(['message' => 'Confirmation expired. Please try again.'], 422);
+            }
+
+            $key = $recorder->activeKey($user->id);
+            if (! $key) {
+                return response()->json(['message' => 'No signing key registered for this account.'], 428);
+            }
+
+            $amountForSign = (int) $group->contribution_cents;
+            $canonical = $recorder->canonical($group, $user->id, $periodNumber, $amountForSign, $data['signed_at']);
+            if (! $recorder->verify($canonical, $data['signature'], $key)) {
+                return response()->json(['message' => 'Invalid cryptographic signature.'], 403);
+            }
+
+            $data['period_number'] = $periodNumber;
+        } elseif (empty($data['period_number'])) {
+            return response()->json(['message' => 'Please choose which payment this is for.'], 422);
+        } elseif ($ref === '' && ! $hasReceipt && ($data['payment_method'] ?? '') !== 'cash') {
             return response()->json([
                 'message' => 'Please attach a receipt photo/PDF or enter a transaction reference.',
             ], 422);
@@ -141,20 +209,36 @@ class PaymentEvidenceController extends Controller
             'receipt_path' => $receiptPath,
             'member_note' => ! empty($data['member_note']) ? trim($data['member_note']) : null,
             'status' => 'pending',
+            'signature' => $isPayRequest ? $data['signature'] : null,
+            'signed_at' => $isPayRequest ? $data['signed_at'] : null,
+            'canonical_record' => $canonical,
         ]);
 
         $periodLabel = $group->periodLabel();
         if (! $group->isOrganizedBy($user->id) && $group->organizer) {
+            $methodText = $data['payment_method'] === 'cash' ? 'paid in cash' : 'paid by ' . str_replace('_', ' ', $data['payment_method']);
+            $notifTitle = $isPayRequest ? 'Payment Approval Needed' : 'Payment Proof Submitted';
+            $notifBody = $isPayRequest
+                ? "{$user->name} says they {$methodText} Rs. " . number_format($evidence->amount_cents / 100, 2) . " for {$periodLabel} {$evidence->period_number} in '{$group->name}'. Please check and approve."
+                : "{$user->name} submitted payment proof for {$periodLabel} {$evidence->period_number} in '{$group->name}'." . ($ref !== '' ? " Reference: {$ref}." : '');
+
             $group->organizer->appNotifications()->create([
                 'group_id' => $group->id,
-                'title' => 'Payment Proof Submitted',
-                'message' => "{$user->name} submitted payment proof for {$periodLabel} {$evidence->period_number} in '{$group->name}'."
-                    . ($ref !== '' ? " Reference: {$ref}." : ''),
+                'title' => $notifTitle,
+                'message' => $notifBody,
+            ]);
+
+            $this->sendPush($group->organizer->fcm_token, $notifTitle, $notifBody, [
+                'type' => 'payment_approval_needed',
+                'group_id' => (string) $group->id,
+                'evidence_id' => (string) $evidence->id,
             ]);
         }
 
         return response()->json([
-            'message' => 'Payment proof uploaded and sent to the organiser for review.',
+            'message' => $isPayRequest
+                ? 'Payment request sent. The organiser will check it and confirm your payment.'
+                : 'Payment proof uploaded and sent to the organiser for review.',
             'evidence' => $this->formatEvidence($evidence->load(['user:id,name', 'reviewer:id,name']), $periodLabel),
         ], 201);
     }
@@ -189,6 +273,41 @@ class PaymentEvidenceController extends Controller
             ], 422);
         }
 
+        $recorded = null;
+        if ($data['decision'] === 'accepted' && $evidence->signature && $evidence->canonical_record && $evidence->user) {
+            $recorder = app(ContributionRecorder::class);
+            $member = $evidence->user;
+            $key = $recorder->activeKey($member->id);
+
+            if ($recorder->nextPeriod($group, $member->id) !== (int) $evidence->period_number) {
+                return response()->json([
+                    'message' => 'This payment no longer matches the member\'s next due payment. Please reject it and ask the member to send a new request.',
+                ], 422);
+            }
+            if (! $key || ! $recorder->verify($evidence->canonical_record, $evidence->signature, $key)) {
+                return response()->json([
+                    'message' => 'The member\'s confirmation could not be verified. Ask the member to send a new request.',
+                ], 422);
+            }
+
+            try {
+                $recorded = $recorder->record(
+                    $group->loadMissing('agreement'),
+                    $member,
+                    (int) $evidence->period_number,
+                    (int) $evidence->amount_cents,
+                    $evidence->canonical_record,
+                    $evidence->signature,
+                    $key
+                );
+            } catch (\Throwable $e) {
+                \Log::error('Approve payment failed: ' . $e->getMessage());
+                return response()->json(['message' => 'Could not record this payment. Please refresh and try again.'], 409);
+            }
+
+            $evidence->contribution_id = $recorded['contribution_id'];
+        }
+
         $evidence->update([
             'status' => $data['decision'],
             'reviewed_by' => $user->id,
@@ -200,23 +319,35 @@ class PaymentEvidenceController extends Controller
         $periodLabel = $group->periodLabel();
         if ($evidence->user) {
             if ($data['decision'] === 'accepted') {
-                $msg = "Your payment proof for {$periodLabel} {$evidence->period_number} in '{$group->name}' was accepted by the organiser."
-                    . (! empty($evidence->review_note) ? " Note: {$evidence->review_note}" : '');
+                $notifTitle = $recorded !== null ? 'Payment Approved & Marked Paid' : 'Payment Proof Accepted';
+                $msg = $recorded !== null
+                    ? "Your payment of Rs. " . number_format($evidence->amount_cents / 100, 2) . " for {$periodLabel} {$evidence->period_number} in '{$group->name}' was approved by the organiser and marked as paid."
+                        . (($recorded['late_fee_cents'] ?? 0) > 0 ? " Late fee: Rs. " . number_format($recorded['late_fee_cents'] / 100, 2) . "." : '')
+                        . (! empty($evidence->review_note) ? " Note: {$evidence->review_note}" : '')
+                    : "Your payment proof for {$periodLabel} {$evidence->period_number} in '{$group->name}' was accepted by the organiser."
+                        . (! empty($evidence->review_note) ? " Note: {$evidence->review_note}" : '');
             } else {
-                $msg = "Your payment proof for {$periodLabel} {$evidence->period_number} in '{$group->name}' was rejected. Reason: {$evidence->rejection_reason}";
+                $notifTitle = $evidence->signature ? 'Payment Request Rejected' : 'Payment Proof Rejected';
+                $msg = "Your payment for {$periodLabel} {$evidence->period_number} in '{$group->name}' was rejected. Reason: {$evidence->rejection_reason}";
             }
 
             $evidence->user->appNotifications()->create([
                 'group_id' => $group->id,
-                'title' => $data['decision'] === 'accepted' ? 'Payment Proof Accepted' : 'Payment Proof Rejected',
+                'title' => $notifTitle,
                 'message' => $msg,
+            ]);
+
+            $this->sendPush($evidence->user->fcm_token, $notifTitle, $msg, [
+                'type' => 'payment_review_result',
+                'group_id' => (string) $group->id,
+                'decision' => $data['decision'],
             ]);
         }
 
         return response()->json([
             'message' => $data['decision'] === 'accepted'
-                ? 'Payment proof accepted and member notified.'
-                : 'Payment proof rejected and reason sent to member.',
+                ? ($recorded !== null ? 'Payment approved and member marked as paid!' : 'Payment proof accepted and member notified.')
+                : 'Payment rejected and reason sent to member.',
             'evidence' => $this->formatEvidence($evidence->load(['user:id,name', 'reviewer:id,name']), $periodLabel),
         ]);
     }
@@ -251,6 +382,37 @@ class PaymentEvidenceController extends Controller
         ]);
     }
 
+    private function sendPush(?string $fcmToken, string $title, string $body, array $data = []): void
+    {
+        if (! $fcmToken) {
+            return;
+        }
+        try {
+            $fcm = CloudMessage::fromArray([
+                'token' => $fcmToken,
+                'notification' => [
+                    'title' => $title,
+                    'body' => $body,
+                ],
+                'data' => $data,
+                'android' => [
+                    'priority' => 'high',
+                    'notification' => [
+                        'channel_id' => 'seettu_alerts_v7',
+                        'sound' => 'default',
+                        'default_sound' => true,
+                        'default_vibrate_timings' => true,
+                        'visibility' => 'public',
+                        'tag' => 'seettu_pay_' . uniqid(),
+                    ],
+                ],
+            ]);
+            Firebase::messaging()->send($fcm);
+        } catch (\Throwable $e) {
+            \Log::warning('PaymentEvidence FCM Push Error: ' . $e->getMessage());
+        }
+    }
+
     private function formatEvidence(PaymentEvidence $e, string $periodLabel): array
     {
         $methodLabel = match ($e->payment_method) {
@@ -277,6 +439,7 @@ class PaymentEvidenceController extends Controller
             'payment_method_label' => $methodLabel,
             'transaction_reference' => $e->transaction_reference,
             'has_receipt' => ! empty($e->receipt_path),
+            'is_pay_request' => ! empty($e->signature),
             'receipt_name' => $e->receipt_name,
             'receipt_mime' => $e->receipt_mime,
             'member_note' => $e->member_note,

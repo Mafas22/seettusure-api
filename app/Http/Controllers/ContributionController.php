@@ -28,6 +28,13 @@ class ContributionController extends Controller
         $matrix['is_organizer'] = $group->isOrganizedBy($user->id);
         $matrix['my_summary'] = collect($matrix['members'])->firstWhere('user_id', (int) $user->id);
 
+        // Members only see their own payment details; the organiser sees everyone's
+        if (! $matrix['is_organizer']) {
+            $matrix['members'] = collect($matrix['members'])->where('user_id', (int) $user->id)->values()->all();
+            $matrix['payment_records'] = collect($matrix['payment_records'] ?? [])
+                ->filter(fn ($r) => (int) ($r['user_id'] ?? 0) === (int) $user->id)->values()->all();
+        }
+
         return response()->json($matrix);
     }
 
@@ -48,6 +55,12 @@ class ContributionController extends Controller
             return response()->json([
                 'message' => "This Seettu group is currently {$group->status} and is not accepting new contributions.",
             ], 422);
+        }
+
+        if (! $group->isOrganizedBy($user->id)) {
+            return response()->json([
+                'message' => 'Please use "Pay Due" to send a payment request. Your organiser will confirm it.',
+            ], 403);
         }
 
         $pStatus = $group->pivot->participation_status ?? 'active';

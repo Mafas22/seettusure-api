@@ -28,6 +28,9 @@ class PaymentEvidence extends Model
         'reviewed_at',
         'rejection_reason',
         'review_note',
+        'signature',
+        'signed_at',
+        'canonical_record',
     ];
 
     protected $casts = [

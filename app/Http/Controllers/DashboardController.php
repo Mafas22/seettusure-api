@@ -81,6 +81,7 @@ class DashboardController extends Controller
             ->get()
             ->map(fn (EarlyExitRequest $e) => [
                 'id' => (int) $e->id,
+                'user_id' => (int) $e->user_id,
                 'member_name' => $e->user?->name ?? 'Member',
                 'reason' => $e->reason,
                 'paid_cents' => (int) $e->paid_cents,
@@ -97,6 +98,7 @@ class DashboardController extends Controller
             ->get()
             ->map(fn (Dispute $d) => [
                 'id' => (int) $d->id,
+                'user_id' => (int) $d->user_id,
                 'member_name' => $d->user?->name ?? 'Member',
                 'category_label' => DisputeController::CATEGORIES[$d->category] ?? 'Group Dispute',
                 'subject' => $d->subject,
@@ -108,6 +110,7 @@ class DashboardController extends Controller
 
         $pendingProofsCount = PaymentEvidence::where('group_id', $group->id)
             ->where('status', 'pending')
+            ->when(! $group->isOrganizedBy($user->id), fn ($q) => $q->where('user_id', $user->id))
             ->count();
 
         $pendingAgreement = $group->agreements->firstWhere('status', 'pending_approval');
@@ -153,6 +156,14 @@ class DashboardController extends Controller
         }
 
         $timeProgressPercent = $duration > 0 ? round(($currentPeriod / $duration) * 100, 1) : 0.0;
+
+        // Members only see their own payment status; the organiser sees everyone's
+        if (! $group->isOrganizedBy($user->id)) {
+            $mine = fn ($x) => (int) ($x['user_id'] ?? 0) === (int) $user->id;
+            $memberStatuses = collect($memberStatuses)->filter($mine)->values()->all();
+            $pendingExits = collect($pendingExits)->filter($mine)->values()->all();
+            $unresolvedDisputes = collect($unresolvedDisputes)->filter($mine)->values()->all();
+        }
 
         return response()->json([
             'group_id' => (int) $group->id,
