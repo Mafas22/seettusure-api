@@ -73,7 +73,9 @@ class PdfLocalizer
         }
 
         try {
-            $tmpDir = storage_path('app/mpdf_tmp');
+            $tmpDir = is_writable(storage_path('app'))
+                ? storage_path('app/mpdf_tmp')
+                : '/tmp/mpdf_tmp';
             if (! is_dir($tmpDir)) {
                 @mkdir($tmpDir, 0775, true);
             }
