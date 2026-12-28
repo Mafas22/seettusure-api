@@ -1,0 +1,14 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+!.env.production.example
+vendor
+node_modules
+storage/logs/*.log
+storage/app/backups/*
+storage/app/mpdf_tmp/*
+tests
+*.md
+SeettuSure_Postman_Collection.json
