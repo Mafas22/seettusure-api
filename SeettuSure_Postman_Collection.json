@@ -1,0 +1,359 @@
+{
+  "info": {
+    "name": "SeettuSure API v1 (Complete Collection)",
+    "description": "Complete Postman collection for testing all 23 SeettuSure backend features (Auth, Groups, Agreements, Contributions, Crypto Ledger, Balance Attestation, Payouts, Penalties, Early Exit, Policy Evaluation, Risk Simulation, Calculator, Payment Evidence, Disputes, Dashboard, Trilingual PDF Reports, Automated Reports, AI Chatbot, AI Report Explainer, and Notifications).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost/api/v1" },
+    { "key": "token", "value": "" },
+    { "key": "groupId", "value": "1" },
+    { "key": "memberId", "value": "1" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      { "key": "token", "value": "{{token}}", "type": "string" }
+    ]
+  },
+  "item": [
+    {
+      "name": "1. Health & Authentication",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "Login (Auto-Saves Token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login returns 200 OK', () => pm.response.to.have.status(200));",
+                  "const data = pm.response.json();",
+                  "if (data.token) { pm.collectionVariables.set('token', data.token); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"your-email@gmail.com\",\n  \"password\": \"your-password\"\n}"
+            },
+            "url": "{{baseUrl}}/login"
+          }
+        },
+        {
+          "name": "Get Current User Profile",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Profile returns 200 OK', () => pm.response.to.have.status(200));",
+                  "const u = pm.response.json();",
+                  "if (u.id) { pm.collectionVariables.set('memberId', String(u.id)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/user"
+          }
+        },
+        {
+          "name": "List Signing Keys",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/keys"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Groups & Digital Agreements",
+      "item": [
+        {
+          "name": "List My Groups (Auto-Sets groupId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Groups returns 200 OK', () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json();",
+                  "if (Array.isArray(list) && list.length > 0) { pm.collectionVariables.set('groupId', String(list[0].id)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups"
+          }
+        },
+        {
+          "name": "Get Group Details",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}"
+          }
+        },
+        {
+          "name": "Get Digital Agreements",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/agreements"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Contributions, Crypto Ledger & Balance Attestation",
+      "item": [
+        {
+          "name": "List Contributions",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/contributions"
+          }
+        },
+        {
+          "name": "Verify Cryptographic Hash-Chain Ledger (RC1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Ledger verification returns 200 OK', () => pm.response.to.have.status(200));",
+                  "const res = pm.response.json();",
+                  "pm.test('Hash chain is valid', () => pm.expect(res.valid).to.eql(true));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/ledger/verify"
+          }
+        },
+        {
+          "name": "List Pool Balance Attestations",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/attestations"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Payouts, Penalties, Early Exit & Calculator",
+      "item": [
+        {
+          "name": "End-of-Agreement Payout Calculation",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/settle"
+          }
+        },
+        {
+          "name": "Late Payment & Penalties",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/penalties"
+          }
+        },
+        {
+          "name": "Early Exit Requests",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/early-exits"
+          }
+        },
+        {
+          "name": "Financial Calculation Engine & History",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/calculations"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Policy Evaluation (RC2) & Risk Simulation (RC3)",
+      "item": [
+        {
+          "name": "Evaluate Settlement Policies (RC2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/policy-evaluation?leaving_members=1"
+          }
+        },
+        {
+          "name": "Simulate Default / Walk-Out Risk (RC3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"scenario\": \"miss_last_two\",\n  \"affected_members\": 1,\n  \"late_periods\": 2\n}"
+            },
+            "url": "{{baseUrl}}/groups/{{groupId}}/simulate"
+          }
+        },
+        {
+          "name": "Compare Risk Scenarios",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/simulate/compare"
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Payment Evidence, Disputes & Dashboard",
+      "item": [
+        {
+          "name": "List Payment Evidence",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/payment-evidence"
+          }
+        },
+        {
+          "name": "List Disputes",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/disputes"
+          }
+        },
+        {
+          "name": "Financial Dashboard",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/dashboard"
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. PDF Reports (EN / SI / TA), Automated Reports & AI",
+      "item": [
+        {
+          "name": "Download Financial Report PDF (English)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/pdf" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/report?lang=en"
+          }
+        },
+        {
+          "name": "Download Financial Report PDF (Sinhala)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/pdf" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/report?lang=si"
+          }
+        },
+        {
+          "name": "Download Financial Report PDF (Tamil)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/pdf" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/report?lang=ta"
+          }
+        },
+        {
+          "name": "Automated Weekly/Monthly Reports",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/groups/{{groupId}}/automated-reports?type=monthly"
+          }
+        },
+        {
+          "name": "AI Seettu Chatbot",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"How much has the group collected so far?\"\n}"
+            },
+            "url": "{{baseUrl}}/groups/{{groupId}}/chat"
+          }
+        },
+        {
+          "name": "AI Financial Report Explainer",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"monthly\",\n  \"lang\": \"en\"\n}"
+            },
+            "url": "{{baseUrl}}/groups/{{groupId}}/reports/explain"
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Notifications",
+      "item": [
+        {
+          "name": "Get In-App Notifications",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": "{{baseUrl}}/notifications"
+          }
+        }
+      ]
+    }
+  ]
+}
