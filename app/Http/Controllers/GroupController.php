@@ -11,6 +11,8 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Kreait\Firebase\Messaging\CloudMessage;
+use Kreait\Laravel\Firebase\Facades\Firebase;
 
 class GroupController extends Controller
 {
@@ -368,11 +370,41 @@ class GroupController extends Controller
         ]);
 
         if ((int) $userId !== (int) $request->user()->id) {
+            $statusTitle = 'Participation Status Updated';
+            $statusBody = "Your participation status in '{$group->name}' was changed to '" . ucfirst($data['participation_status']) . "'.";
             $member->appNotifications()->create([
                 'group_id' => $group->id,
-                'title' => 'Participation Status Updated',
-                'message' => "Your participation status in '{$group->name}' was changed to '" . ucfirst($data['participation_status']) . "'.",
+                'title' => $statusTitle,
+                'message' => $statusBody,
             ]);
+            $this->sendPush($member->fcm_token, $statusTitle, $statusBody, [
+                'type' => 'member_status_updated',
+                'group_id' => (string) $group->id,
+            ]);
+        }
+
+        // If marked as exited, notify every member in the group AND the organiser immediately
+        if ($data['participation_status'] === 'exited') {
+            $exitTitle = 'Member Exited Seettu';
+            $exitBody = "{$member->name} has exited from '{$group->name}'.";
+            $recipients = $group->members()->get();
+            if ($group->organizer && ! $recipients->contains('id', $group->organizer->id)) {
+                $recipients->push($group->organizer);
+            }
+            foreach ($recipients as $recipient) {
+                if ((int) $recipient->id === (int) $member->id) {
+                    continue;
+                }
+                $recipient->appNotifications()->create([
+                    'group_id' => $group->id,
+                    'title' => $exitTitle,
+                    'message' => $exitBody,
+                ]);
+                $this->sendPush($recipient->fcm_token, $exitTitle, $exitBody, [
+                    'type' => 'member_exited',
+                    'group_id' => (string) $group->id,
+                ]);
+            }
         }
 
         return response()->json([
@@ -530,6 +562,37 @@ class GroupController extends Controller
         }
 
         return response()->json($groupData);
+    }
+
+    private function sendPush(?string $fcmToken, string $title, string $body, array $data = []): void
+    {
+        if (! $fcmToken) {
+            return;
+        }
+        try {
+            $fcm = CloudMessage::fromArray([
+                'token' => $fcmToken,
+                'notification' => [
+                    'title' => $title,
+                    'body' => $body,
+                ],
+                'data' => $data,
+                'android' => [
+                    'priority' => 'high',
+                    'notification' => [
+                        'channel_id' => 'seettu_alerts_v7',
+                        'sound' => 'default',
+                        'default_sound' => true,
+                        'default_vibrate_timings' => true,
+                        'visibility' => 'public',
+                        'tag' => 'seettu_grp_' . uniqid(),
+                    ],
+                ],
+            ]);
+            Firebase::messaging()->send($fcm);
+        } catch (\Throwable $e) {
+            \Log::warning('GroupController FCM Push Error: ' . $e->getMessage());
+        }
     }
 
     private function uniqueJoinCode(): string

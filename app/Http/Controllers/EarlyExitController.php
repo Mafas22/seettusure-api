@@ -8,6 +8,8 @@ use App\Services\SeettuCalculator;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Kreait\Firebase\Messaging\CloudMessage;
+use Kreait\Laravel\Firebase\Facades\Firebase;
 
 class EarlyExitController extends Controller
 {
@@ -143,11 +145,17 @@ class EarlyExitController extends Controller
         ]);
 
         if ($group->organizer) {
+            $reqTitle = 'Early-Exit Request Received';
+            $reqBody = "{$user->name} requested an early exit from '{$group->name}'. Paid so far: Rs. "
+                . number_format($preview['paid_cents'] / 100, 2) . ". Please review the request.";
             $group->organizer->appNotifications()->create([
                 'group_id' => $group->id,
-                'title' => 'Early-Exit Request Received',
-                'message' => "{$user->name} requested an early exit from '{$group->name}'. Paid so far: Rs. "
-                    . number_format($preview['paid_cents'] / 100, 2) . ". Please review the request.",
+                'title' => $reqTitle,
+                'message' => $reqBody,
+            ]);
+            $this->sendPush($group->organizer->fcm_token, $reqTitle, $reqBody, [
+                'type' => 'early_exit_request',
+                'group_id' => (string) $group->id,
             ]);
         }
 
@@ -261,11 +269,43 @@ class EarlyExitController extends Controller
                     . (! empty($data['note']) ? " Note: {$data['note']}" : '');
             }
 
+            $notifTitle = $data['decision'] === 'approved' ? 'Early Exit Approved' : 'Early Exit Declined';
             $exitRequest->user->appNotifications()->create([
                 'group_id' => $group->id,
-                'title' => $data['decision'] === 'approved' ? 'Early Exit Approved' : 'Early Exit Declined',
+                'title' => $notifTitle,
                 'message' => $msg,
             ]);
+            $this->sendPush($exitRequest->user->fcm_token, $notifTitle, $msg, [
+                'type' => 'early_exit_decision',
+                'group_id' => (string) $group->id,
+            ]);
+        }
+
+        // Notify every member in the group AND the organiser immediately when a member exits
+        if ($data['decision'] === 'approved') {
+            $exitedName = $exitRequest->user?->name ?? 'A member';
+            $groupTitle = 'Member Exited Seettu';
+            $groupBody = "{$exitedName} has exited from '{$group->name}'.";
+
+            $recipients = $group->members()->get();
+            if ($group->organizer && ! $recipients->contains('id', $group->organizer->id)) {
+                $recipients->push($group->organizer);
+            }
+
+            foreach ($recipients as $recipient) {
+                if ((int) $recipient->id === (int) $exitRequest->user_id) {
+                    continue;
+                }
+                $recipient->appNotifications()->create([
+                    'group_id' => $group->id,
+                    'title' => $groupTitle,
+                    'message' => $groupBody,
+                ]);
+                $this->sendPush($recipient->fcm_token, $groupTitle, $groupBody, [
+                    'type' => 'member_exited',
+                    'group_id' => (string) $group->id,
+                ]);
+            }
         }
 
         return response()->json([
@@ -326,6 +366,37 @@ class EarlyExitController extends Controller
         ]);
 
         return $pdf->download('SeettuSure_Early_Exit_Statement_' . $exitRequest->id . '.pdf');
+    }
+
+    private function sendPush(?string $fcmToken, string $title, string $body, array $data = []): void
+    {
+        if (! $fcmToken) {
+            return;
+        }
+        try {
+            $fcm = CloudMessage::fromArray([
+                'token' => $fcmToken,
+                'notification' => [
+                    'title' => $title,
+                    'body' => $body,
+                ],
+                'data' => $data,
+                'android' => [
+                    'priority' => 'high',
+                    'notification' => [
+                        'channel_id' => 'seettu_alerts_v7',
+                        'sound' => 'default',
+                        'default_sound' => true,
+                        'default_vibrate_timings' => true,
+                        'visibility' => 'public',
+                        'tag' => 'seettu_exit_' . uniqid(),
+                    ],
+                ],
+            ]);
+            Firebase::messaging()->send($fcm);
+        } catch (\Throwable $e) {
+            \Log::warning('EarlyExit FCM Push Error: ' . $e->getMessage());
+        }
     }
 
     private function formatRequest(EarlyExitRequest $r): array
