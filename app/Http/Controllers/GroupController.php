@@ -298,6 +298,8 @@ class GroupController extends Controller
             'participation_status' => 'active',
         ]);
 
+        $this->notifyGroupMemberJoined($group, $request->user());
+
         return response()->json(['message' => 'Successfully joined the group!', 'group' => $group], 200);
     }
 
@@ -314,14 +316,13 @@ class GroupController extends Controller
         }
 
         $data = $request->validate([
-            'email' => 'required|email',
+            'email' => 'required|string|max:255',
         ]);
 
-        $email = strtolower(trim($data['email']));
-        $target = User::whereRaw('lower(email) = ?', [$email])->first();
+        $target = User::findByEmailOrCode((string) $data['email']);
 
         if (! $target) {
-            return response()->json(['message' => 'No registered user found with that email address.'], 404);
+            return response()->json(['message' => 'No registered user found with that email or User ID.'], 404);
         }
 
         if ($group->members()->where('user_id', $target->id)->exists()) {
@@ -333,15 +334,49 @@ class GroupController extends Controller
             'participation_status' => 'active',
         ]);
 
+        $addedTitle = 'Added to Seettu Group';
+        $addedBody = "You were added to '{$group->name}' by {$request->user()->name}.";
         $target->appNotifications()->create([
             'group_id' => $group->id,
-            'title' => 'Added to Seettu Group',
-            'message' => "You were added to '{$group->name}' by {$request->user()->name}.",
+            'title' => $addedTitle,
+            'message' => $addedBody,
         ]);
+        $this->sendPush($target->fcm_token, $addedTitle, $addedBody, [
+            'type' => 'added_to_group',
+            'group_id' => (string) $group->id,
+        ]);
+
+        $this->notifyGroupMemberJoined($group, $target);
 
         return response()->json([
             'message' => "{$target->name} has been added to the group.",
         ], 201);
+    }
+
+    private function notifyGroupMemberJoined(Group $group, User $joinedUser): void
+    {
+        $title = 'New Member Joined';
+        $body = "{$joinedUser->name} joined '{$group->name}'.";
+
+        $recipients = $group->members()->get();
+        if ($group->organizer && ! $recipients->contains('id', $group->organizer->id)) {
+            $recipients->push($group->organizer);
+        }
+
+        foreach ($recipients as $recipient) {
+            if ((int) $recipient->id === (int) $joinedUser->id) {
+                continue;
+            }
+            $recipient->appNotifications()->create([
+                'group_id' => $group->id,
+                'title' => $title,
+                'message' => $body,
+            ]);
+            $this->sendPush($recipient->fcm_token, $title, $body, [
+                'type' => 'member_joined',
+                'group_id' => (string) $group->id,
+            ]);
+        }
     }
 
     public function updateMemberStatus(Request $request, $id, $userId)

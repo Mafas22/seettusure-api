@@ -46,15 +46,15 @@ class AuthController extends Controller
     public function login(Request $request)
     {
         $request->validate([
-            'email' => 'required|email',
+            'email' => 'required|string|max:255',
             'password' => 'required',
         ]);
 
-        $user = User::where('email', $request->email)->first();
+        $user = User::findByEmailOrCode((string) $request->email);
 
         if (! $user || ! Hash::check($request->password, $user->password)) {
             throw ValidationException::withMessages([
-                'email' => ['The provided credentials are incorrect.'],
+                'email' => ['The provided email / User ID or password is incorrect.'],
             ]);
         }
 
@@ -132,10 +132,9 @@ class AuthController extends Controller
 
     public function forgotPassword(Request $request)
     {
-        $request->validate(['email' => 'required|email']);
+        $request->validate(['email' => 'required|string|max:255']);
 
-        $email = strtolower(trim($request->email));
-        $user = User::whereRaw('lower(email) = ?', [$email])->first();
+        $user = User::findByEmailOrCode((string) $request->email);
 
         if ($user) {
             $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -161,24 +160,23 @@ class AuthController extends Controller
             }
         }
 
-        // Same answer whether or not the email exists
+        // Same answer whether or not the email / User ID exists
         return response()->json([
-            'message' => 'If that email is registered, a 6-digit code has been sent. It expires in 15 minutes.',
+            'message' => 'If that email or User ID is registered, a 6-digit code has been sent to the registered email. It expires in 15 minutes.',
         ]);
     }
 
     public function resetPassword(Request $request)
     {
         $data = $request->validate([
-            'email' => 'required|email',
+            'email' => 'required|string|max:255',
             'code' => 'required|digits:6',
             'password' => 'required|string|min:8',
         ]);
 
-        $email = strtolower(trim($data['email']));
         $invalid = fn () => response()->json(['message' => 'Invalid or expired code.'], 422);
 
-        $user = User::whereRaw('lower(email) = ?', [$email])->first();
+        $user = User::findByEmailOrCode((string) $data['email']);
         $record = $user ? DB::table('password_reset_tokens')->where('email', $user->email)->first() : null;
 
         if (! $record) {
