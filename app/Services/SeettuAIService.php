@@ -461,22 +461,54 @@ class SeettuAIService
             }
         }
 
-        // Deterministic plain-English fallback if AI providers are unreachable
+        // Deterministic fallback in the requested language if AI providers are unreachable
         if ($explanation === null) {
-            $explanation = "### Quick Summary\n"
-                . "Your group **{$group->name}** has collected **{$money($evc['overall_collected_cents'])}** out of **{$money($evc['overall_expected_cents'])}** (**{$perf['collection_rate_percent']}%**). During this {$reportType} period ({$report['period_start']} to {$report['period_end']}), **{$money($evc['range_collected_cents'])}** was collected across **{$evc['range_payments_count']}** payment(s).\n\n"
-                . "### Changes in Group Finances\n"
-                . "- **{$mc['current_month_label']}**: **{$money($mc['current_collected_cents'])}** ({$mc['current_payments_count']} payment(s))\n"
-                . "- **{$mc['previous_month_label']}**: **{$money($mc['previous_collected_cents'])}** ({$mc['previous_payments_count']} payment(s))\n"
-                . "- {$mc['trend_text']}\n\n"
-                . "### Overdue Payment Trends\n"
-                . ($overdueCount === 0
-                    ? "Great news! There are **0 overdue payments** right now, and the on-time rate is **{$perf['on_time_rate_percent']}%**.\n\n"
-                    : "There are currently **{$overdueCount} overdue payment(s)** across **{$overdueMembersCount} member(s)**, with **{$money($evc['overall_penalties_cents'])}** in total late fees and penalties.\n\n")
-                . "### Impact of Early Exits\n"
-                . ($approvedExits === 0 && $pendingExits === 0
-                    ? "No members have left early so far. Because payouts happen only at the end of the agreement, remaining members' savings stay protected even if someone exits early."
-                    : "There are **{$approvedExits} approved exit(s)** and **{$pendingExits} pending request(s)**. **{$money($retainedFromExitsCents)}** stays inside the group pool, protecting remaining members' end-of-agreement payouts.");
+            if ($language === 'sinhala') {
+                $pLabel = $reportType === 'weekly' ? 'සතිපතා' : 'මාසික';
+                $explanation = "### සරල සාරාංශය\n"
+                    . "ඔබේ **{$group->name}** සීට්ටු කණ්ඩායම මුළු **{$money($evc['overall_expected_cents'])}** න් **{$money($evc['overall_collected_cents'])}** (**{$perf['collection_rate_percent']}%**) ක් දැනට එකතු කර ඇත. මෙම {$pLabel} කාලය තුළ ({$report['period_start']} සිට {$report['period_end']} දක්වා) ගෙවීම් **{$evc['range_payments_count']}** කින් **{$money($evc['range_collected_cents'])}** ක් එකතු වී ඇත.\n\n"
+                    . "### මාසික මුදල් වෙනස්වීම්\n"
+                    . "- **{$mc['current_month_label']}**: **{$money($mc['current_collected_cents'])}** (ගෙවීම් {$mc['current_payments_count']})\n"
+                    . "- **{$mc['previous_month_label']}**: **{$money($mc['previous_collected_cents'])}** (ගෙවීම් {$mc['previous_payments_count']})\n\n"
+                    . "### ප්‍රමාද ගෙවීම් තත්ත්වය\n"
+                    . ($overdueCount === 0
+                        ? "ඉතා හොඳයි! දැනට **ප්‍රමාද වූ ගෙවීම් කිසිවක් නැත**. වෙලාවට ගෙවූ ප්‍රතිශතය **{$perf['on_time_rate_percent']}%** කි.\n\n"
+                        : "දැනට සාමාජිකයන් **{$overdueMembersCount}** දෙනෙකුගේ වාරික **{$overdueCount}** ක් ප්‍රමාද වී ඇත. මුළු ප්‍රමාද ගාස්තු සහ දඩ **{$money($evc['overall_penalties_cents'])}** කි.\n\n")
+                    . "### මැදදී ඉවත්වීම්වල බලපෑම\n"
+                    . ($approvedExits === 0 && $pendingExits === 0
+                        ? "දැනට කිසිදු සාමාජිකයෙක් මැදදී ඉවත් වී නැත. සීට්ටුව අවසානයේ පමණක් මුදල් ලබා දෙන බැවින් සියලු දෙනාගේ මුදල් ආරක්ෂිතව පවතී."
+                        : "අනුමත ඉවත්වීම් **{$approvedExits}** ක් සහ බලාපොරොත්තු ඉල්ලීම් **{$pendingExits}** ක් ඇත. ඉතිරි සාමාජිකයන්ගේ ආරක්ෂාව සඳහා **{$money($retainedFromExitsCents)}** ක් සීට්ටු ගිණුමේ රඳවා ඇත.");
+            } elseif ($language === 'tamil') {
+                $pLabel = $reportType === 'weekly' ? 'வார' : 'மாத';
+                $explanation = "### எளிய சுருக்கம்\n"
+                    . "உங்கள் **{$group->name}** சீட்டு குழுவில் மொத்த **{$money($evc['overall_expected_cents'])}** இல் **{$money($evc['overall_collected_cents'])}** (**{$perf['collection_rate_percent']}%**) இதுவரை சேர்ந்துள்ளது. இந்த {$pLabel} காலத்தில் ({$report['period_start']} முதல் {$report['period_end']} வரை) **{$evc['range_payments_count']}** தவணைகளில் **{$money($evc['range_collected_cents'])}** வசூலாகியுள்ளது.\n\n"
+                    . "### மாதாந்திர பண மாற்றங்கள்\n"
+                    . "- **{$mc['current_month_label']}**: **{$money($mc['current_collected_cents'])}** ({$mc['current_payments_count']} கட்டணம்)\n"
+                    . "- **{$mc['previous_month_label']}**: **{$money($mc['previous_collected_cents'])}** ({$mc['previous_payments_count']} கட்டணம்)\n\n"
+                    . "### தாமதக் கட்டண நிலை\n"
+                    . ($overdueCount === 0
+                        ? "நல்ல செய்தி! தற்போது **தாமதமான தவணைகள் எதுவும் இல்லை**. நேரத்திற்குக் கட்டிய சதவீதம் **{$perf['on_time_rate_percent']}%** ஆகும்.\n\n"
+                        : "தற்போது **{$overdueMembersCount}** உறுப்பினர்களிடம் **{$overdueCount}** தவணைகள் தாமதமாக உள்ளன. மொத்த அபராதம் மற்றும் தாமதக் கட்டணம் **{$money($evc['overall_penalties_cents'])}** ஆகும்.\n\n")
+                    . "### இடையில் வெளியேற்றத்தின் தாக்கம்\n"
+                    . ($approvedExits === 0 && $pendingExits === 0
+                        ? "இதுவரை எந்த உறுப்பினரும் இடையில் வெளியேறவில்லை. சீட்டு முடிவிலேயே பணம் வழங்கப்படுவதால் மற்ற உறுப்பினர்களின் சேமிப்பு பாதுகாப்பாக உள்ளது."
+                        : "ஏற்கப்பட்ட வெளியேற்றங்கள் **{$approvedExits}** மற்றும் காத்திருக்கும் விண்ணப்பங்கள் **{$pendingExits}** உள்ளன. மற்ற உறுப்பினர்களின் பாதுகாப்பிற்காக **{$money($retainedFromExitsCents)}** குழுவில் நிறுத்தப்பட்டுள்ளது.");
+            } else {
+                $explanation = "### Quick Summary\n"
+                    . "Your group **{$group->name}** has collected **{$money($evc['overall_collected_cents'])}** out of **{$money($evc['overall_expected_cents'])}** (**{$perf['collection_rate_percent']}%**). During this {$reportType} period ({$report['period_start']} to {$report['period_end']}), **{$money($evc['range_collected_cents'])}** was collected across **{$evc['range_payments_count']}** payment(s).\n\n"
+                    . "### Changes in Group Finances\n"
+                    . "- **{$mc['current_month_label']}**: **{$money($mc['current_collected_cents'])}** ({$mc['current_payments_count']} payment(s))\n"
+                    . "- **{$mc['previous_month_label']}**: **{$money($mc['previous_collected_cents'])}** ({$mc['previous_payments_count']} payment(s))\n"
+                    . "- {$mc['trend_text']}\n\n"
+                    . "### Overdue Payment Trends\n"
+                    . ($overdueCount === 0
+                        ? "Great news! There are **0 overdue payments** right now, and the on-time rate is **{$perf['on_time_rate_percent']}%**.\n\n"
+                        : "There are currently **{$overdueCount} overdue payment(s)** across **{$overdueMembersCount} member(s)**, with **{$money($evc['overall_penalties_cents'])}** in total late fees and penalties.\n\n")
+                    . "### Impact of Early Exits\n"
+                    . ($approvedExits === 0 && $pendingExits === 0
+                        ? "No members have left early so far. Because payouts happen only at the end of the agreement, remaining members' savings stay protected even if someone exits early."
+                        : "There are **{$approvedExits} approved exit(s)** and **{$pendingExits} pending request(s)**. **{$money($retainedFromExitsCents)}** stays inside the group pool, protecting remaining members' end-of-agreement payouts.");
+            }
         }
 
         return [

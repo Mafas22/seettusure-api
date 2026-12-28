@@ -33,18 +33,98 @@ class PdfLocalizer
         $html = view($view, $data)->render();
 
         if ($lang !== 'en') {
+            $html = self::translateHtml($html, $lang);
+
+            // Use mPDF with OpenType Layout (useOTL => 0xFF) for Sinhala & Tamil
+            // so kombuwa, vowel signs, halants, and ligatures shape 100% legibly.
+            $mpdfBytes = self::renderWithMpdf($html, $lang);
+            if ($mpdfBytes !== null) {
+                return new class($mpdfBytes) {
+                    public function __construct(private string $bytes) {}
+                    public function output(): string { return $this->bytes; }
+                    public function download(string $filename = 'report.pdf')
+                    {
+                        return response($this->bytes, 200, [
+                            'Content-Type' => 'application/pdf',
+                            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+                            'Content-Length' => (string) strlen($this->bytes),
+                        ]);
+                    }
+                };
+            }
+
+            $html = self::injectFontCss($html, $lang);
             $fontCacheDir = storage_path('fonts');
             if (! is_dir($fontCacheDir)) {
                 @mkdir($fontCacheDir, 0775, true);
             }
-            $html = self::translateHtml($html, $lang);
-            $html = self::injectFontCss($html, $lang);
         }
 
         return Pdf::loadHTML($html, 'UTF-8')
             ->setOption('isHtml5ParserEnabled', true)
             ->setOption('isRemoteEnabled', false)
             ->setOption('chroot', base_path());
+    }
+
+    private static function renderWithMpdf(string $html, string $lang): ?string
+    {
+        if (! class_exists(\Mpdf\Mpdf::class)) {
+            return null;
+        }
+
+        try {
+            $tmpDir = storage_path('app/mpdf_tmp');
+            if (! is_dir($tmpDir)) {
+                @mkdir($tmpDir, 0775, true);
+            }
+
+            $defaultConfig = (new \Mpdf\Config\ConfigVariables())->getDefaults();
+            $fontDirs = $defaultConfig['fontDir'];
+
+            $defaultFontConfig = (new \Mpdf\Config\FontVariables())->getDefaults();
+            $fontData = $defaultFontConfig['fontdata'];
+
+            $fontKey = $lang === 'si' ? 'kaputaunicode' : 'freeserif';
+
+            $mpdf = new \Mpdf\Mpdf([
+                'mode' => 'utf-8',
+                'format' => 'A4',
+                'tempDir' => $tmpDir,
+                'fontDir' => array_merge($fontDirs, [resource_path('fonts'), base_path('libs/mpdf/ttfonts')]),
+                'fontdata' => $fontData + [
+                    'kaputaunicode' => [
+                        'R' => 'kaputaunicode.ttf',
+                        'B' => 'kaputaunicode.ttf',
+                        'useOTL' => 0xFF,
+                    ],
+                    'freeserif' => [
+                        'R' => 'FreeSerif.ttf',
+                        'B' => 'FreeSerifBold.ttf',
+                        'useOTL' => 0xFF,
+                    ],
+                ],
+                'default_font' => $fontKey,
+                'autoScriptToLang' => false,
+                'autoLangToFont' => false,
+            ]);
+
+            $overrideCss = "<style>body, table, th, td, div, p, span, h1, h2, h3, h4, li, strong { font-family: '{$fontKey}', 'dejavusans', sans-serif !important; }</style>";
+            if (stripos($html, '</head>') !== false) {
+                $html = preg_replace('/<\/head>/i', $overrideCss . "\n</head>", $html, 1) ?? $html;
+            } else {
+                $html = $overrideCss . $html;
+            }
+
+            $mpdf->WriteHTML($html);
+            $bytes = $mpdf->Output('', \Mpdf\Output\Destination::STRING_RETURN);
+            if (is_string($bytes) && str_starts_with($bytes, '%PDF-')) {
+                return $bytes;
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('mPDF render failed, falling back to DomPDF: ' . $e->getMessage());
+        }
+
+        return null;
     }
 
     private static function injectFontCss(string $html, string $lang): string
