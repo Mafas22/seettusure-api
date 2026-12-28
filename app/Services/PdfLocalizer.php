@@ -84,7 +84,8 @@ class PdfLocalizer
             $defaultFontConfig = (new \Mpdf\Config\FontVariables())->getDefaults();
             $fontData = $defaultFontConfig['fontdata'];
 
-            $fontKey = $lang === 'si' ? 'kaputaunicode' : 'freeserif';
+            $isSi = $lang === 'si';
+            $fontKey = $isSi ? 'dejavusans' : 'freeserif';
 
             $mpdf = new \Mpdf\Mpdf([
                 'mode' => 'utf-8',
@@ -92,6 +93,12 @@ class PdfLocalizer
                 'tempDir' => $tmpDir,
                 'fontDir' => array_merge($fontDirs, [resource_path('fonts'), base_path('libs/mpdf/ttfonts')]),
                 'fontdata' => array_merge($fontData, [
+                    'dejavusans' => [
+                        'R' => 'DejaVuSans.ttf',
+                        'B' => 'DejaVuSans-Bold.ttf',
+                        'I' => 'DejaVuSans-Oblique.ttf',
+                        'BI' => 'DejaVuSans-BoldOblique.ttf',
+                    ],
                     'kaputaunicode' => [
                         'R' => 'kaputaunicode.ttf',
                         'B' => 'kaputaunicode.ttf',
@@ -112,7 +119,16 @@ class PdfLocalizer
                 'autoLangToFont' => false,
             ]);
 
-            $overrideCss = "<style>body, table, th, td, div, p, span, h1, h2, h3, h4, li, strong { font-family: '{$fontKey}', 'dejavusans', sans-serif !important; }</style>";
+            // Replace non-breaking space entity which can show as a missing box in some fonts
+            $html = str_replace(['&nbsp;', "\u{00A0}"], ' ', $html);
+
+            if ($isSi) {
+                $html = self::wrapSinhalaRuns($html);
+                $overrideCss = "<style>body, table, th, td, div, p, span, h1, h2, h3, h4, li, strong { font-family: 'dejavusans', sans-serif !important; } .si-f { font-family: 'kaputaunicode' !important; font-weight: normal !important; }</style>";
+            } else {
+                $overrideCss = "<style>body, table, th, td, div, p, span, h1, h2, h3, h4, li, strong { font-family: 'freeserif', 'dejavusans', sans-serif !important; }</style>";
+            }
+
             if (stripos($html, '</head>') !== false) {
                 $html = preg_replace('/<\/head>/i', $overrideCss . "\n</head>", $html, 1) ?? $html;
             } else {
@@ -129,6 +145,26 @@ class PdfLocalizer
         }
 
         return null;
+    }
+
+    /**
+     * Wrap contiguous Sinhala Unicode runs inside HTML text nodes in <span class="si-f">
+     * so Sinhala renders with kaputaunicode (OpenType OTL) while Latin text, numbers, and
+     * symbols render with DejaVuSans — preventing missing-glyph boxes on English names/Rs.
+     */
+    private static function wrapSinhalaRuns(string $html): string
+    {
+        $parts = preg_split('/(<style\b[^>]*>.*?<\/style>|<script\b[^>]*>.*?<\/script>|<[^>]+>)/is', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (! is_array($parts)) {
+            return $html;
+        }
+        foreach ($parts as $i => $segment) {
+            if ($i % 2 === 1 || $segment === '') {
+                continue;
+            }
+            $parts[$i] = preg_replace('/[\x{0D80}-\x{0DFF}\x{200C}\x{200D}]+/u', '<span class="si-f">$0</span>', $segment) ?? $segment;
+        }
+        return implode('', $parts);
     }
 
     private static function injectFontCss(string $html, string $lang): string
