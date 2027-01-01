@@ -4,11 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Models\Agreement;
 use App\Models\AgreementAcceptance;
+use App\Models\AppNotification;
 use App\Models\Group;
 use App\Models\User;
+use App\Services\AppCache;
 use App\Services\SeettuCalculator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Kreait\Firebase\Messaging\CloudMessage;
@@ -20,10 +23,15 @@ class GroupController extends Controller
     {
         $user = $request->user();
         $activeRole = $user->isOrganizerAccount() ? 'organizer' : 'member';
-        $groups = $user->groups()
-            ->wherePivot('role', $activeRole)
-            ->with('agreement')
-            ->get();
+        $groups = Cache::remember(
+            AppCache::userGroupsKey((int) $user->id, $activeRole),
+            AppCache::TTL_LIST,
+            fn () => $user->groups()
+                ->wherePivot('role', $activeRole)
+                ->with('agreement')
+                ->get()
+                ->toArray()
+        );
         return response()->json($groups);
     }
 
@@ -159,6 +167,8 @@ class GroupController extends Controller
             return $group;
         });
 
+        AppCache::invalidateUserGroups((int) $request->user()->id);
+
         return response()->json($group->load('agreement'), 201);
     }
 
@@ -271,6 +281,8 @@ class GroupController extends Controller
             }
         }
 
+        AppCache::invalidateGroup((int) $group->id, true);
+
         return response()->json([
             'message' => 'Group settings updated.',
             'group' => $group->fresh()->load('agreement'),
@@ -304,6 +316,8 @@ class GroupController extends Controller
         ]);
 
         $this->notifyGroupMemberJoined($group, $request->user());
+        AppCache::invalidateGroup((int) $group->id);
+        AppCache::invalidateUserGroups((int) $request->user()->id);
 
         return response()->json(['message' => 'Successfully joined the group!', 'group' => $group], 200);
     }
@@ -352,6 +366,8 @@ class GroupController extends Controller
         ]);
 
         $this->notifyGroupMemberJoined($group, $target);
+        AppCache::invalidateGroup((int) $group->id);
+        AppCache::invalidateUserGroups((int) $target->id);
 
         return response()->json([
             'message' => "{$target->name} has been added to the group.",
@@ -363,24 +379,35 @@ class GroupController extends Controller
         $title = 'New Member Joined';
         $body = "{$joinedUser->name} joined '{$group->name}'.";
 
-        $recipients = $group->members()->get();
+        $group->loadMissing(['members:id,name,fcm_token', 'organizer:id,name,fcm_token']);
+        $recipients = $group->members;
         if ($group->organizer && ! $recipients->contains('id', $group->organizer->id)) {
-            $recipients->push($group->organizer);
+            $recipients = $recipients->push($group->organizer);
         }
 
+        $now = now();
+        $rows = [];
         foreach ($recipients as $recipient) {
             if ((int) $recipient->id === (int) $joinedUser->id) {
                 continue;
             }
-            $recipient->appNotifications()->create([
+            $rows[] = [
+                'user_id' => $recipient->id,
                 'group_id' => $group->id,
+                'category' => 'general',
                 'title' => $title,
                 'message' => $body,
-            ]);
+                'is_read' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
             $this->sendPush($recipient->fcm_token, $title, $body, [
                 'type' => 'member_joined',
                 'group_id' => (string) $group->id,
             ]);
+        }
+        if (! empty($rows)) {
+            AppNotification::insert($rows);
         }
     }
 
@@ -423,29 +450,42 @@ class GroupController extends Controller
             ]);
         }
 
-        // If marked as exited, notify every member in the group AND the organiser immediately
+        // If marked as exited, notify every member in the group AND the organiser immediately (batched insert)
         if ($data['participation_status'] === 'exited') {
             $exitTitle = 'Member Exited Seettu';
             $exitBody = "{$member->name} has exited from '{$group->name}'.";
-            $recipients = $group->members()->get();
+            $group->loadMissing(['members:id,name,fcm_token', 'organizer:id,name,fcm_token']);
+            $recipients = $group->members;
             if ($group->organizer && ! $recipients->contains('id', $group->organizer->id)) {
-                $recipients->push($group->organizer);
+                $recipients = $recipients->push($group->organizer);
             }
+            $now = now();
+            $rows = [];
             foreach ($recipients as $recipient) {
                 if ((int) $recipient->id === (int) $member->id) {
                     continue;
                 }
-                $recipient->appNotifications()->create([
+                $rows[] = [
+                    'user_id' => $recipient->id,
                     'group_id' => $group->id,
+                    'category' => 'general',
                     'title' => $exitTitle,
                     'message' => $exitBody,
-                ]);
+                    'is_read' => false,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
                 $this->sendPush($recipient->fcm_token, $exitTitle, $exitBody, [
                     'type' => 'member_exited',
                     'group_id' => (string) $group->id,
                 ]);
             }
+            if (! empty($rows)) {
+                AppNotification::insert($rows);
+            }
         }
+
+        AppCache::invalidateGroup((int) $group->id, true);
 
         return response()->json([
             'message' => "Updated {$member->name}'s status to {$data['participation_status']}.",
@@ -470,6 +510,8 @@ class GroupController extends Controller
         }
 
         $group->members()->detach($userId);
+        AppCache::invalidateGroup((int) $group->id);
+        AppCache::invalidateUserGroups((int) $userId);
 
         return response()->json(['message' => 'Member removed.']);
     }

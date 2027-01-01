@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Contribution;
 use App\Models\PaymentEvidence;
+use App\Services\AppCache;
 use App\Services\ContributionRecorder;
 use App\Services\SeettuCalculator;
 use Illuminate\Http\Request;
@@ -28,12 +29,14 @@ class PaymentEvidenceController extends Controller
     public function index(Request $request, $groupId)
     {
         $user = $request->user();
-        $group = $user->groups()->with('contributions')->findOrFail($groupId);
+        $group = $user->groups()
+            ->withCount(['contributions as my_paid_count' => fn ($q) => $q->where('user_id', $user->id)])
+            ->findOrFail($groupId);
 
         $isOrganizer = $group->isOrganizedBy($user->id);
         $periodLabel = $group->periodLabel();
 
-        $myPaidCount = $group->contributions->where('user_id', $user->id)->count();
+        $myPaidCount = (int) ($group->my_paid_count ?? 0);
         $suggestedPeriod = min((int) $group->duration_months, max(1, $myPaidCount > 0 ? $myPaidCount : 1));
 
         $query = PaymentEvidence::where('group_id', $group->id)
@@ -235,6 +238,8 @@ class PaymentEvidenceController extends Controller
             ]);
         }
 
+        AppCache::invalidateGroup((int) $group->id);
+
         return response()->json([
             'message' => $isPayRequest
                 ? 'Payment request sent. The organiser will check it and confirm your payment.'
@@ -343,6 +348,8 @@ class PaymentEvidenceController extends Controller
                 'decision' => $data['decision'],
             ]);
         }
+
+        AppCache::invalidateGroup((int) $group->id);
 
         return response()->json([
             'message' => $data['decision'] === 'accepted'

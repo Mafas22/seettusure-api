@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Services\AppCache;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -94,6 +95,8 @@ class AuthController extends Controller
             'phone' => $data['phone'] ?? null,
             'account_type' => $nextType,
         ])->save();
+
+        AppCache::invalidateUserGroups((int) $user->id);
 
         return response()->json($user->fresh());
     }

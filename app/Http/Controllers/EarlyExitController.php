@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppNotification;
 use App\Models\EarlyExitRequest;
 use App\Models\PenaltyRecord;
+use App\Services\AppCache;
 use App\Services\SeettuCalculator;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
@@ -159,6 +161,8 @@ class EarlyExitController extends Controller
             ]);
         }
 
+        AppCache::invalidateGroup((int) $group->id);
+
         return response()->json([
             'message' => 'Early-exit request submitted for organiser review.',
             'request' => $this->formatRequest($exitRequest->load(['user:id,name', 'reviewer:id,name'])),
@@ -172,7 +176,7 @@ class EarlyExitController extends Controller
     {
         $user = $request->user();
         $group = $user->groups()
-            ->with(['members', 'contributions', 'agreement'])
+            ->with(['members', 'contributions', 'agreement', 'organizer'])
             ->findOrFail($groupId);
 
         if (! $group->isOrganizedBy($user->id)) {
@@ -281,32 +285,44 @@ class EarlyExitController extends Controller
             ]);
         }
 
-        // Notify every member in the group AND the organiser immediately when a member exits
+        // Notify every member in the group AND the organiser immediately when a member exits (batched insert)
         if ($data['decision'] === 'approved') {
             $exitedName = $exitRequest->user?->name ?? 'A member';
             $groupTitle = 'Member Exited Seettu';
             $groupBody = "{$exitedName} has exited from '{$group->name}'.";
 
-            $recipients = $group->members()->get();
+            $recipients = $group->members;
             if ($group->organizer && ! $recipients->contains('id', $group->organizer->id)) {
-                $recipients->push($group->organizer);
+                $recipients = $recipients->push($group->organizer);
             }
 
+            $now = now();
+            $rows = [];
             foreach ($recipients as $recipient) {
                 if ((int) $recipient->id === (int) $exitRequest->user_id) {
                     continue;
                 }
-                $recipient->appNotifications()->create([
+                $rows[] = [
+                    'user_id' => $recipient->id,
                     'group_id' => $group->id,
+                    'category' => 'exit_request',
                     'title' => $groupTitle,
                     'message' => $groupBody,
-                ]);
+                    'is_read' => false,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
                 $this->sendPush($recipient->fcm_token, $groupTitle, $groupBody, [
                     'type' => 'member_exited',
                     'group_id' => (string) $group->id,
                 ]);
             }
+            if (! empty($rows)) {
+                AppNotification::insert($rows);
+            }
         }
+
+        AppCache::invalidateGroup((int) $group->id, $data['decision'] === 'approved');
 
         return response()->json([
             'message' => $data['decision'] === 'approved'
@@ -335,6 +351,7 @@ class EarlyExitController extends Controller
         }
 
         $exitRequest->update(['status' => 'cancelled']);
+        AppCache::invalidateGroup((int) $group->id);
 
         return response()->json([
             'message' => 'Early-exit request cancelled.',

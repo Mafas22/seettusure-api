@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Group;
 use App\Models\PenaltyRecord;
+use App\Services\AppCache;
 use App\Services\SeettuCalculator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -18,18 +19,22 @@ class PenaltyController extends Controller
     {
         $user = $request->user();
         $group = $user->groups()
-            ->with(['members:id,name', 'contributions', 'agreement', 'penaltyRecords.user:id,name', 'penaltyRecords.resolver:id,name'])
+            ->with(['members:id,name', 'contributions.ledgerEntry', 'agreement', 'penaltyRecords.user:id,name', 'penaltyRecords.resolver:id,name'])
             ->findOrFail($groupId);
 
         $overview = $calculator->penaltyOverview($group);
-        $this->syncPenaltyRecords($group, $overview);
+        $changed = $this->syncPenaltyRecords($group, $overview);
 
-        // Reload synced records with relations
-        $records = PenaltyRecord::where('group_id', $group->id)
-            ->with(['user:id,name', 'resolver:id,name'])
-            ->orderByDesc('applied_at')
-            ->orderByDesc('id')
-            ->get();
+        // Reuse eager-loaded records if nothing changed; only reload when sync actually wrote rows
+        $records = $changed
+            ? PenaltyRecord::where('group_id', $group->id)
+                ->with(['user:id,name', 'resolver:id,name'])
+                ->orderByDesc('applied_at')
+                ->orderByDesc('id')
+                ->get()
+            : $group->penaltyRecords
+                ->sortByDesc(fn (PenaltyRecord $r) => [$r->applied_at?->timestamp ?? 0, $r->id])
+                ->values();
 
         $periodLabel = $group->periodLabel();
         $overdueCount = count($overview['overdue_contributions']);
@@ -177,6 +182,8 @@ class PenaltyController extends Controller
             ]);
         }
 
+        AppCache::invalidateGroup((int) $group->id);
+
         return response()->json([
             'message' => $data['action'] === 'waived'
                 ? 'Penalty waived and member notified.'
@@ -190,36 +197,45 @@ class PenaltyController extends Controller
      * 2) Currently overdue unpaid periods (overdue_fee)
      * 3) Missed final two periods (final_two_missed)
      */
-    private function syncPenaltyRecords(Group $group, array $overview): void
+    private function syncPenaltyRecords(Group $group, array $overview): bool
     {
         $periodLabel = $group->periodLabel();
         $graceDays = (int) $overview['rules_summary']['grace_days'];
         $lateFeePct = (float) $overview['rules_summary']['late_fee_percent'];
         $version = (int) $overview['agreement_version'];
+        $now = now();
+        $changed = false;
+
+        // Index already-loaded penaltyRecords in memory to eliminate all N+1 SELECTs
+        $existingRecords = $group->penaltyRecords;
+        $lateFeeByContribution = $existingRecords
+            ->where('penalty_type', 'late_fee')
+            ->keyBy('contribution_id');
+        $overdueByUserPeriod = $existingRecords
+            ->where('penalty_type', 'overdue_fee')
+            ->keyBy(fn (PenaltyRecord $r) => $r->user_id . ':' . $r->period_number);
+        $finalTwoByUser = $existingRecords
+            ->where('penalty_type', 'final_two_missed')
+            ->keyBy('user_id');
+
+        $toInsert = [];
+        $overdueIdsToDelete = [];
 
         // 1. Backfill any paid late contributions that don't yet have a PenaltyRecord
         foreach ($group->contributions as $c) {
             if ((int) $c->late_fee_cents <= 0) {
                 continue;
             }
-            $exists = PenaltyRecord::where('group_id', $group->id)
-                ->where('contribution_id', $c->id)
-                ->where('penalty_type', 'late_fee')
-                ->exists();
+            if (! $lateFeeByContribution->has($c->id)) {
+                $staleOverdue = $overdueByUserPeriod->get($c->user_id . ':' . $c->period_number);
+                if ($staleOverdue && $staleOverdue->status === 'outstanding') {
+                    $overdueIdsToDelete[] = $staleOverdue->id;
+                }
 
-            if (! $exists) {
-                // Remove any temporary overdue_fee for the same period now that it's paid
-                PenaltyRecord::where('group_id', $group->id)
-                    ->where('user_id', $c->user_id)
-                    ->where('period_number', $c->period_number)
-                    ->where('penalty_type', 'overdue_fee')
-                    ->where('status', 'outstanding')
-                    ->delete();
-
-                $paidAt = $c->confirmed_at ? Carbon::parse($c->confirmed_at) : now();
+                $paidAt = $c->confirmed_at ? Carbon::parse($c->confirmed_at) : $now;
                 $dueText = $c->due_date ?? 'scheduled date';
 
-                PenaltyRecord::create([
+                $toInsert[] = [
                     'group_id' => $group->id,
                     'user_id' => $c->user_id,
                     'contribution_id' => $c->id,
@@ -231,7 +247,9 @@ class PenaltyController extends Controller
                     'explanation' => "{$periodLabel} {$c->period_number} was due on {$dueText} with {$graceDays} grace day(s). Because it was paid on {$paidAt->format('Y-m-d')}, a {$lateFeePct}% late fee of Rs. " . number_format($c->late_fee_cents / 100, 2) . " was applied under Group Rules v{$version}.",
                     'agreement_version' => $version,
                     'applied_at' => $paidAt,
-                ]);
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
             }
         }
 
@@ -240,16 +258,13 @@ class PenaltyController extends Controller
             if ((int) $o['late_fee_cents'] <= 0) {
                 continue;
             }
-            $existing = PenaltyRecord::where('group_id', $group->id)
-                ->where('user_id', $o['user_id'])
-                ->where('period_number', $o['period_number'])
-                ->where('penalty_type', 'overdue_fee')
-                ->first();
+            $existing = $overdueByUserPeriod->get($o['user_id'] . ':' . $o['period_number']);
 
             if (! $existing) {
-                PenaltyRecord::create([
+                $toInsert[] = [
                     'group_id' => $group->id,
                     'user_id' => $o['user_id'],
+                    'contribution_id' => null,
                     'period_number' => $o['period_number'],
                     'penalty_type' => 'overdue_fee',
                     'amount_cents' => (int) $o['late_fee_cents'],
@@ -258,13 +273,19 @@ class PenaltyController extends Controller
                     'explanation' => $o['explanation'],
                     'agreement_version' => $version,
                     'applied_at' => Carbon::parse($o['grace_deadline'])->endOfDay(),
-                ]);
-            } elseif ($existing->status === 'outstanding') {
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            } elseif ($existing->status === 'outstanding'
+                && ((int) $existing->amount_cents !== (int) $o['late_fee_cents']
+                    || $existing->rule_applied !== $o['rule_applied']
+                    || $existing->explanation !== $o['explanation'])) {
                 $existing->update([
                     'amount_cents' => (int) $o['late_fee_cents'],
                     'rule_applied' => $o['rule_applied'],
                     'explanation' => $o['explanation'],
                 ]);
+                $changed = true;
             }
         }
 
@@ -275,15 +296,13 @@ class PenaltyController extends Controller
                 continue;
             }
             $activeFinalTwoUserIds[] = (int) $f2['user_id'];
-            $existing = PenaltyRecord::where('group_id', $group->id)
-                ->where('user_id', $f2['user_id'])
-                ->where('penalty_type', 'final_two_missed')
-                ->first();
+            $existing = $finalTwoByUser->get($f2['user_id']);
 
             if (! $existing) {
-                PenaltyRecord::create([
+                $toInsert[] = [
                     'group_id' => $group->id,
                     'user_id' => $f2['user_id'],
+                    'contribution_id' => null,
                     'period_number' => max($f2['missed_periods']),
                     'penalty_type' => 'final_two_missed',
                     'amount_cents' => (int) $f2['penalty_cents'],
@@ -291,24 +310,43 @@ class PenaltyController extends Controller
                     'rule_applied' => $f2['rule_applied'],
                     'explanation' => $f2['explanation'],
                     'agreement_version' => $version,
-                    'applied_at' => now(),
-                ]);
-            } elseif ($existing->status === 'outstanding') {
+                    'applied_at' => $now,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            } elseif ($existing->status === 'outstanding'
+                && ((int) $existing->amount_cents !== (int) $f2['penalty_cents']
+                    || $existing->rule_applied !== $f2['rule_applied']
+                    || $existing->explanation !== $f2['explanation'])) {
                 $existing->update([
                     'amount_cents' => (int) $f2['penalty_cents'],
                     'rule_applied' => $f2['rule_applied'],
                     'explanation' => $f2['explanation'],
                 ]);
+                $changed = true;
             }
         }
 
-        // Remove outstanding final_two_missed if a member caught up and paid them
-        $cleanupQuery = PenaltyRecord::where('group_id', $group->id)
-            ->where('penalty_type', 'final_two_missed')
-            ->where('status', 'outstanding');
-        if (! empty($activeFinalTwoUserIds)) {
-            $cleanupQuery->whereNotIn('user_id', $activeFinalTwoUserIds);
+        // Batch-delete stale overdue_fee rows & batch-insert new penalty records
+        if (! empty($overdueIdsToDelete)) {
+            PenaltyRecord::whereIn('id', $overdueIdsToDelete)->delete();
+            $changed = true;
         }
-        $cleanupQuery->delete();
+        if (! empty($toInsert)) {
+            PenaltyRecord::insert($toInsert);
+            $changed = true;
+        }
+
+        // Remove outstanding final_two_missed if a member caught up and paid them
+        $staleFinalTwoIds = $finalTwoByUser
+            ->filter(fn (PenaltyRecord $r) => $r->status === 'outstanding' && ! in_array((int) $r->user_id, $activeFinalTwoUserIds, true))
+            ->pluck('id')
+            ->all();
+        if (! empty($staleFinalTwoIds)) {
+            PenaltyRecord::whereIn('id', $staleFinalTwoIds)->delete();
+            $changed = true;
+        }
+
+        return $changed;
     }
 }

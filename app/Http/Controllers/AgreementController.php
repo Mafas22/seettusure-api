@@ -4,10 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\Agreement;
 use App\Models\AgreementAcceptance;
+use App\Models\AppNotification;
 use App\Models\Group;
+use App\Services\AppCache;
 use App\Services\SeettuCalculator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -19,50 +22,57 @@ class AgreementController extends Controller
     public function index(Request $request, $groupId)
     {
         $user = $request->user();
-        $group = $user->groups()
-            ->with([
-                'members:id,name',
-                'agreements.creator:id,name',
-                'agreements.acceptances.user:id,name',
-            ])
-            ->findOrFail($groupId);
+        $group = $user->groups()->select('groups.id')->findOrFail($groupId);
 
-        $activeMembers = $group->members
-            ->filter(fn ($m) => ($m->pivot->participation_status ?? 'active') === 'active')
-            ->values();
-        $activeMemberIds = $activeMembers->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $cacheKey = AppCache::groupKey((int) $group->id, 'agreements', (int) $user->id);
+        $payload = Cache::remember($cacheKey, AppCache::TTL_LIST, function () use ($user, $groupId) {
+            $group = $user->groups()
+                ->with([
+                    'members:id,name',
+                    'agreements.creator:id,name',
+                    'agreements.acceptances.user:id,name',
+                ])
+                ->findOrFail($groupId);
 
-        $formattedVersions = $group->agreements->map(function (Agreement $ag) use ($user, $activeMembers, $activeMemberIds) {
-            return $this->formatAgreement($ag, (int) $user->id, $activeMembers, $activeMemberIds);
-        })->values();
+            $activeMembers = $group->members
+                ->filter(fn ($m) => ($m->pivot->participation_status ?? 'active') === 'active')
+                ->values();
+            $activeMemberIds = $activeMembers->pluck('id')->map(fn ($id) => (int) $id)->all();
 
-        // Attach side-by-side changes from the previous version for complete change history
-        $versionsWithDiffs = $formattedVersions->map(function (array $ver, int $idx) use ($formattedVersions) {
-            $prev = $formattedVersions->get($idx + 1);
-            $ver['changes_from_previous'] = $prev
-                ? array_values(array_filter($this->compareAgreements($prev, $ver), fn ($row) => $row['changed']))
+            $formattedVersions = $group->agreements->map(function (Agreement $ag) use ($user, $activeMembers, $activeMemberIds) {
+                return $this->formatAgreement($ag, (int) $user->id, $activeMembers, $activeMemberIds);
+            })->values();
+
+            // Attach side-by-side changes from the previous version for complete change history
+            $versionsWithDiffs = $formattedVersions->map(function (array $ver, int $idx) use ($formattedVersions) {
+                $prev = $formattedVersions->get($idx + 1);
+                $ver['changes_from_previous'] = $prev
+                    ? array_values(array_filter($this->compareAgreements($prev, $ver), fn ($row) => $row['changed']))
+                    : [];
+                return $ver;
+            })->values();
+
+            $active = $versionsWithDiffs->firstWhere('status', 'active');
+            $pending = $versionsWithDiffs->firstWhere('status', 'pending_approval');
+
+            $pendingComparison = ($active && $pending)
+                ? $this->compareAgreements($active, $pending)
                 : [];
-            return $ver;
-        })->values();
 
-        $active = $versionsWithDiffs->firstWhere('status', 'active');
-        $pending = $versionsWithDiffs->firstWhere('status', 'pending_approval');
+            return [
+                'group_id' => $group->id,
+                'group_name' => $group->name,
+                'is_organizer' => $group->isOrganizedBy($user->id),
+                'has_contributions' => $group->contributions()->exists(),
+                'active_member_count' => count($activeMemberIds),
+                'active_agreement' => $active,
+                'pending_agreement' => $pending,
+                'pending_comparison' => $pendingComparison,
+                'versions' => $versionsWithDiffs,
+            ];
+        });
 
-        $pendingComparison = ($active && $pending)
-            ? $this->compareAgreements($active, $pending)
-            : [];
-
-        return response()->json([
-            'group_id' => $group->id,
-            'group_name' => $group->name,
-            'is_organizer' => $group->isOrganizedBy($user->id),
-            'has_contributions' => $group->contributions()->exists(),
-            'active_member_count' => count($activeMemberIds),
-            'active_agreement' => $active,
-            'pending_agreement' => $pending,
-            'pending_comparison' => $pendingComparison,
-            'versions' => $versionsWithDiffs,
-        ]);
+        return response()->json($payload);
     }
 
     /**
@@ -265,15 +275,21 @@ class AgreementController extends Controller
             return $ag;
         });
 
-        if ($needsMemberApproval) {
-            foreach ($otherActiveMembers as $member) {
-                $member->appNotifications()->create([
-                    'group_id' => $group->id,
-                    'title' => "Agreement v{$nextVersion} Awaiting Your Approval",
-                    'message' => "{$user->name} proposed Digital Agreement v{$nextVersion} for '{$group->name}'. Please review and accept or reject.",
-                ]);
-            }
+        if ($needsMemberApproval && $otherActiveMembers->isNotEmpty()) {
+            $now = now();
+            AppNotification::insert($otherActiveMembers->map(fn ($member) => [
+                'user_id' => $member->id,
+                'group_id' => $group->id,
+                'category' => 'agreement_change',
+                'title' => "Agreement v{$nextVersion} Awaiting Your Approval",
+                'message' => "{$user->name} proposed Digital Agreement v{$nextVersion} for '{$group->name}'. Please review and accept or reject.",
+                'is_read' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->values()->all());
         }
+
+        AppCache::invalidateGroup((int) $group->id, true);
 
         return response()->json([
             'message' => $needsMemberApproval
@@ -378,14 +394,18 @@ class AgreementController extends Controller
                 'title' => "Agreement v{$agreement->version} Rejected",
                 'message' => "{$user->name} rejected proposed Agreement v{$agreement->version} in '{$group->name}': {$data['comment']}",
             ]);
-        } elseif ($finalStatus === 'activated') {
-            foreach ($group->members as $member) {
-                $member->appNotifications()->create([
-                    'group_id' => $group->id,
-                    'title' => "Agreement v{$agreement->version} Activated",
-                    'message' => "All active members approved Digital Agreement v{$agreement->version} for '{$group->name}'. It is now in effect.",
-                ]);
-            }
+        } elseif ($finalStatus === 'activated' && $group->members->isNotEmpty()) {
+            $now = now();
+            AppNotification::insert($group->members->map(fn ($member) => [
+                'user_id' => $member->id,
+                'group_id' => $group->id,
+                'category' => 'agreement_change',
+                'title' => "Agreement v{$agreement->version} Activated",
+                'message' => "All active members approved Digital Agreement v{$agreement->version} for '{$group->name}'. It is now in effect.",
+                'is_read' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->values()->all());
         }
 
         $msg = match ($finalStatus) {
@@ -393,6 +413,8 @@ class AgreementController extends Controller
             'rejected' => "Agreement v{$agreement->version} has been rejected. The previous active agreement remains in force.",
             default => 'Your agreement acceptance has been recorded.',
         };
+
+        AppCache::invalidateGroup((int) $group->id, true);
 
         return response()->json([
             'message' => $msg,

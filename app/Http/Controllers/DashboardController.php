@@ -6,9 +6,11 @@ use App\Models\Dispute;
 use App\Models\EarlyExitRequest;
 use App\Models\PaymentEvidence;
 use App\Models\PenaltyRecord;
+use App\Services\AppCache;
 use App\Services\SeettuCalculator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class DashboardController extends Controller
 {
@@ -16,7 +18,21 @@ class DashboardController extends Controller
     {
         $user = $request->user();
         $group = $user->groups()
-            ->with(['members:id,name', 'contributions', 'agreement', 'agreements'])
+            ->select('groups.id')
+            ->findOrFail($groupId);
+
+        $cacheKey = AppCache::groupKey((int) $group->id, 'dashboard', (int) $user->id);
+        $payload = Cache::remember($cacheKey, AppCache::TTL_LIST, function () use ($user, $groupId, $calculator) {
+            return $this->buildDashboardPayload($user, $groupId, $calculator);
+        });
+
+        return response()->json($payload);
+    }
+
+    private function buildDashboardPayload($user, $groupId, SeettuCalculator $calculator): array
+    {
+        $group = $user->groups()
+            ->with(['members:id,name', 'contributions.ledgerEntry', 'agreement', 'agreements'])
             ->findOrFail($groupId);
 
         $now = now();
@@ -60,13 +76,13 @@ class DashboardController extends Controller
             ];
         }
 
-        // Outstanding penalties from penalty_records + calculator
-        $outstandingPenaltyRecordsCents = (int) PenaltyRecord::where('group_id', $group->id)
+        // Outstanding penalties from penalty_records + calculator (single aggregated query)
+        $penaltyAgg = PenaltyRecord::where('group_id', $group->id)
             ->where('status', 'outstanding')
-            ->sum('amount_cents');
-        $outstandingPenaltyCount = PenaltyRecord::where('group_id', $group->id)
-            ->where('status', 'outstanding')
-            ->count();
+            ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(amount_cents), 0) as total')
+            ->first();
+        $outstandingPenaltyRecordsCents = (int) ($penaltyAgg->total ?? 0);
+        $outstandingPenaltyCount = (int) ($penaltyAgg->cnt ?? 0);
 
         $totalPenaltiesCents = max(
             $outstandingPenaltyRecordsCents,
@@ -165,7 +181,7 @@ class DashboardController extends Controller
             $unresolvedDisputes = collect($unresolvedDisputes)->filter($mine)->values()->all();
         }
 
-        return response()->json([
+        return [
             'group_id' => (int) $group->id,
             'group_name' => $group->name,
             'is_organizer' => $group->isOrganizedBy($user->id),
@@ -211,6 +227,6 @@ class DashboardController extends Controller
                 'total_payout_cents' => (int) $totals['payout_cents'],
                 'active_members_count' => $activeCount,
             ],
-        ]);
+        ];
     }
 }

@@ -193,15 +193,25 @@ class ScheduledReportController extends Controller
         }
 
         $now = now();
-        foreach (['weekly', 'monthly'] as $autoType) {
-            $from = $autoType === 'monthly' ? $now->copy()->startOfMonth() : $now->copy()->startOfWeek();
-            $exists = ScheduledReport::where('group_id', $group->id)
-                ->where('report_type', $autoType)
-                ->where('is_automated', true)
-                ->whereDate('period_start', $from->toDateString())
-                ->exists();
+        $weekStart = $now->copy()->startOfWeek()->toDateString();
+        $monthStart = $now->copy()->startOfMonth()->toDateString();
 
-            if (! $exists) {
+        // Single batched query instead of 2 per-type exists() queries
+        $existingTypes = ScheduledReport::where('group_id', $group->id)
+            ->where('is_automated', true)
+            ->where(function ($q) use ($weekStart, $monthStart) {
+                $q->where(fn ($w) => $w->where('report_type', 'weekly')->whereDate('period_start', $weekStart))
+                  ->orWhere(fn ($m) => $m->where('report_type', 'monthly')->whereDate('period_start', $monthStart));
+            })
+            ->pluck('report_type')
+            ->all();
+
+        foreach (['weekly', 'monthly'] as $autoType) {
+            if (in_array($autoType, $existingTypes, true)) {
+                continue;
+            }
+            $from = $autoType === 'monthly' ? $now->copy()->startOfMonth() : $now->copy()->startOfWeek();
+            if (true) {
                 $data = $calculator->periodicReportData($group, $from, $now);
                 $evc = $data['expected_vs_collected'];
 

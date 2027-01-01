@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Models\NotificationDelivery;
 use App\Models\NotificationPreference;
+use App\Services\AppCache;
 use App\Services\NotificationDispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 
 class NotificationController extends Controller
 {
@@ -29,19 +31,26 @@ class NotificationController extends Controller
         $notifications = $query->take(80)->get();
         $unreadCount = $user->appNotifications()->where('is_read', false)->count();
 
-        // User notification preferences for all categories
-        $savedPrefs = NotificationPreference::where('user_id', $user->id)
-            ->pluck('enabled', 'category');
+        // User notification preferences for all categories (cached, invalidated on update)
+        $preferences = Cache::remember(
+            AppCache::userPrefsKey((int) $user->id),
+            AppCache::TTL_PREFS,
+            function () use ($user) {
+                $savedPrefs = NotificationPreference::where('user_id', $user->id)
+                    ->pluck('enabled', 'category');
 
-        $preferences = [];
-        foreach (NotificationDispatcher::CATEGORIES as $key => $meta) {
-            $preferences[] = [
-                'category' => $key,
-                'label' => $meta['label'],
-                'description' => $meta['description'],
-                'enabled' => $savedPrefs->has($key) ? (bool) $savedPrefs[$key] : true,
-            ];
-        }
+                $prefs = [];
+                foreach (NotificationDispatcher::CATEGORIES as $key => $meta) {
+                    $prefs[] = [
+                        'category' => $key,
+                        'label' => $meta['label'],
+                        'description' => $meta['description'],
+                        'enabled' => $savedPrefs->has($key) ? (bool) $savedPrefs[$key] : true,
+                    ];
+                }
+                return $prefs;
+            }
+        );
 
         // Delivery history (Feature 22)
         $deliveries = NotificationDelivery::where('user_id', $user->id)
@@ -108,6 +117,8 @@ class NotificationController extends Controller
                 'enabled' => (bool) $data['enabled'],
             ]
         );
+
+        AppCache::invalidateUserPrefs((int) $request->user()->id);
 
         $label = NotificationDispatcher::CATEGORIES[$data['category']]['label'];
 

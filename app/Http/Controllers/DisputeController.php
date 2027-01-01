@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Dispute;
+use App\Services\AppCache;
 use Illuminate\Http\Request;
 
 class DisputeController extends Controller
@@ -83,6 +84,8 @@ class DisputeController extends Controller
             ]);
         }
 
+        AppCache::invalidateGroup((int) $group->id);
+
         return response()->json([
             'message' => 'Your dispute has been submitted to the organiser.',
             'dispute' => $this->formatDispute($dispute->load(['user:id,name', 'resolver:id,name'])),
@@ -141,6 +144,8 @@ class DisputeController extends Controller
                 'message' => $msg,
             ]);
         }
+
+        AppCache::invalidateGroup((int) $group->id);
 
         return response()->json([
             'message' => $isClosing

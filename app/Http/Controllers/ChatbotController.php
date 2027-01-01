@@ -18,12 +18,13 @@ class ChatbotController extends Controller
         ]);
 
         $group = $request->user()->groups()
-            ->with(['members', 'contributions', 'agreement'])
+            ->with(['members', 'contributions.ledgerEntry', 'agreement'])
             ->findOrFail($groupId);
 
         if ($request->conversation_id) {
             $conversation = ChatConversation::where('user_id', $request->user()->id)
                 ->where('group_id', $group->id)
+                ->with('messages')
                 ->findOrFail($request->conversation_id);
         } else {
             $conversation = ChatConversation::create([

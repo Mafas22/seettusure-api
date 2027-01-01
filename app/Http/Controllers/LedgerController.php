@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppNotification;
 use App\Models\Contribution;
 use App\Models\LedgerEntry;
 use Carbon\Carbon;
@@ -303,16 +304,24 @@ class LedgerController extends Controller
 
         $saved = $this->appendOrganiserEntry($group->id, 'checkpoint', $canonicalRecord, $key->id, $data['signature']);
 
-        $shortHash = substr($saved['record_hash'], 0, 12);
-        foreach ($group->members as $member) {
-            if ((int) $member->id !== (int) $user->id) {
-                $member->appNotifications()->create([
-                    'group_id' => $group->id,
-                    'title' => "Group Snapshot Saved (Receipt #{$saved['sequence']})",
-                    'message' => "{$user->name} saved a group snapshot for '{$group->name}' covering {$entryCount} record(s), total collected Rs. "
-                        . number_format($totalCollectedCents / 100, 2) . '.',
-                ]);
-            }
+        $now = now();
+        $rows = $group->members
+            ->filter(fn ($member) => (int) $member->id !== (int) $user->id)
+            ->map(fn ($member) => [
+                'user_id' => $member->id,
+                'group_id' => $group->id,
+                'category' => 'general',
+                'title' => "Group Snapshot Saved (Receipt #{$saved['sequence']})",
+                'message' => "{$user->name} saved a group snapshot for '{$group->name}' covering {$entryCount} record(s), total collected Rs. "
+                    . number_format($totalCollectedCents / 100, 2) . '.',
+                'is_read' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])
+            ->values()
+            ->all();
+        if (! empty($rows)) {
+            AppNotification::insert($rows);
         }
 
         return response()->json([
@@ -373,14 +382,23 @@ class LedgerController extends Controller
 
         $saved = $this->appendOrganiserEntry($group->id, 'correction', $canonicalRecord, $key->id, $data['signature']);
 
-        foreach ($group->members as $member) {
-            if ((int) $member->id !== (int) $user->id) {
-                $member->appNotifications()->create([
-                    'group_id' => $group->id,
-                    'title' => "Organiser Note Added (Receipt #{$saved['sequence']})",
-                    'message' => "{$user->name} added a note referencing Receipt #{$target->sequence} in '{$group->name}': {$cleanReason}",
-                ]);
-            }
+        $now = now();
+        $rows = $group->members
+            ->filter(fn ($member) => (int) $member->id !== (int) $user->id)
+            ->map(fn ($member) => [
+                'user_id' => $member->id,
+                'group_id' => $group->id,
+                'category' => 'general',
+                'title' => "Organiser Note Added (Receipt #{$saved['sequence']})",
+                'message' => "{$user->name} added a note referencing Receipt #{$target->sequence} in '{$group->name}': {$cleanReason}",
+                'is_read' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])
+            ->values()
+            ->all();
+        if (! empty($rows)) {
+            AppNotification::insert($rows);
         }
 
         return response()->json([

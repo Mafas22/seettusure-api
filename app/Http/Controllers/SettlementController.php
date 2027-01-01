@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppNotification;
 use App\Models\PayoutCalculation;
 use App\Services\SeettuCalculator;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -61,14 +62,23 @@ class SettlementController extends Controller
         ]);
 
         if ($isFinal && $group->isOrganizedBy($user->id)) {
-            foreach ($group->members as $member) {
-                if ((int) $member->id !== (int) $user->id) {
-                    $member->appNotifications()->create([
-                        'group_id' => $group->id,
-                        'title' => 'Final Payout Statement Ready',
-                        'message' => "Final end-of-agreement payouts have been calculated for '{$group->name}'. Open Final Payouts to view and download your statement.",
-                    ]);
-                }
+            $now = now();
+            $rows = $group->members
+                ->filter(fn ($member) => (int) $member->id !== (int) $user->id)
+                ->map(fn ($member) => [
+                    'user_id' => $member->id,
+                    'group_id' => $group->id,
+                    'category' => 'settlement',
+                    'title' => 'Final Payout Statement Ready',
+                    'message' => "Final end-of-agreement payouts have been calculated for '{$group->name}'. Open Final Payouts to view and download your statement.",
+                    'is_read' => false,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])
+                ->values()
+                ->all();
+            if (! empty($rows)) {
+                AppNotification::insert($rows);
             }
         }
 

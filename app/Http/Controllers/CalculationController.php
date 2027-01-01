@@ -15,7 +15,7 @@ class CalculationController extends Controller
     {
         $user = $request->user();
         $group = $user->groups()
-            ->with(['members:id,name', 'contributions', 'agreement'])
+            ->with(['members:id,name', 'contributions.ledgerEntry', 'agreement'])
             ->findOrFail($groupId);
 
         $summary = $calculator->financialCalculationSummary($group);
@@ -56,7 +56,7 @@ class CalculationController extends Controller
     {
         $user = $request->user();
         $group = $user->groups()
-            ->with(['members:id,name', 'contributions', 'agreement'])
+            ->with(['members:id,name', 'contributions.ledgerEntry', 'agreement'])
             ->findOrFail($groupId);
 
         $data = $request->validate([

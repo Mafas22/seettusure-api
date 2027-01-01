@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppNotification;
 use App\Models\Contribution;
 use App\Models\LedgerEntry;
 use App\Models\PoolAttestation;
@@ -243,18 +244,27 @@ class AttestationController extends Controller
             ];
         });
 
-        // Notify group members immediately when a balance mismatch is flagged
+        // Notify group members immediately when a balance mismatch is flagged (batched insert)
         if ($status === 'mismatch') {
             $recStr = 'Rs. ' . number_format($recordedPoolCents / 100, 2);
             $attStr = 'Rs. ' . number_format($attestedPoolCents / 100, 2);
-            foreach ($group->members as $member) {
-                if ((int) $member->id !== (int) $user->id) {
-                    $member->appNotifications()->create([
-                        'group_id' => $group->id,
-                        'title' => 'Balance Mismatch Flagged',
-                        'message' => "{$user->name} reported a balance difference in '{$group->name}' (expected {$attStr} vs recorded {$recStr}).",
-                    ]);
-                }
+            $now = now();
+            $rows = $group->members
+                ->filter(fn ($member) => (int) $member->id !== (int) $user->id)
+                ->map(fn ($member) => [
+                    'user_id' => $member->id,
+                    'group_id' => $group->id,
+                    'category' => 'general',
+                    'title' => 'Balance Mismatch Flagged',
+                    'message' => "{$user->name} reported a balance difference in '{$group->name}' (expected {$attStr} vs recorded {$recStr}).",
+                    'is_read' => false,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])
+                ->values()
+                ->all();
+            if (! empty($rows)) {
+                AppNotification::insert($rows);
             }
         }
 

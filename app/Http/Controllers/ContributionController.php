@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Contribution;
 use App\Models\LedgerEntry;
 use App\Models\PenaltyRecord;
+use App\Services\AppCache;
 use App\Services\SeettuCalculator;
 use Carbon\Carbon;
 use Exception;
@@ -273,6 +274,8 @@ class ContributionController extends Controller
                 \Log::error('FCM Push Error: ' . $e->getMessage());
             }
         }
+
+        AppCache::invalidateGroup((int) $group->id);
 
         $message = 'Payment recorded and protected!';
         if ($result['late_fee_cents'] > 0) {
